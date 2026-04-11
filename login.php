@@ -1,4 +1,49 @@
-<?php include 'includes/header.php'; ?>
+<?php 
+require_once 'includes/config.php';
+require_once 'includes/functions.php';
+
+$error = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
+
+    if (empty($email) || empty($password)) {
+        $error = "Please enter both email and password.";
+    } else {
+        $stmt = $conn->prepare("SELECT id, name, password_hash, role, status FROM users WHERE email = ?");
+        $stmt->bind_param("s", $email);
+        $stmt->execute();
+        $result = $stmt->get_result();
+
+        if ($user = $result->fetch_assoc()) {
+            if (password_verify($password, $user['password_hash'])) {
+                // Update last login
+                $stmt = $conn->prepare("UPDATE users SET last_login_at = NOW() WHERE id = ?");
+                $stmt->bind_param("i", $user['id']);
+                $stmt->execute();
+
+                // Set session
+                $_SESSION['user_id'] = $user['id'];
+                $_SESSION['name'] = $user['name'];
+                $_SESSION['role'] = $user['role'];
+                $_SESSION['status'] = $user['status'];
+
+                // Redirect mapping: candidate -> seeker
+                $redirectPage = ($user['role'] === 'candidate') ? 'seeker.php' : $user['role'] . '.php';
+                header("Location: " . $redirectPage);
+                exit();
+            } else {
+                $error = "Invalid security matrix (Password).";
+            }
+        } else {
+            $error = "Identity token (Email) not found.";
+        }
+    }
+}
+
+include 'includes/header.php'; 
+?>
 
 <main class="flex-1 flex flex-col md:flex-row min-h-screen bg-white">
     <!-- Left Section: Branding & Visuals (Hidden on Mobile) -->
@@ -51,11 +96,17 @@
                 <p class="text-on-surface-variant font-medium text-base italic opacity-80">Enter your credentials to access the hub.</p>
             </div>
 
-            <form action="#" class="space-y-6">
+            <?php if ($error): ?>
+                <div class="p-4 rounded-xl bg-red-50 border border-red-100 text-red-600 text-sm font-bold text-center">
+                    <?= $error ?>
+                </div>
+            <?php endif; ?>
+
+            <form method="POST" action="login.php" class="space-y-6">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-8">
                     <div class="space-y-2">
                         <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Email Identity</label>
-                        <input type="email" placeholder="e.g. contact@domain.cm" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30">
+                        <input type="email" name="email" required placeholder="e.g. contact@domain.cm" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30 text-primary">
                     </div>
                     <div class="space-y-2">
                         <div class="flex justify-between items-center ml-1 opacity-70">
@@ -63,17 +114,14 @@
                             <a href="#" class="text-[10px] font-bold text-accent hover:text-primary transition-colors uppercase tracking-widest hidden sm:block">Forgot?</a>
                         </div>
                         <div class="relative">
-                            <input type="password" value="••••••••" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium shadow-sm hover:border-primary/20 text-primary">
-                            <button type="button" class="absolute right-4 top-1/2 -translate-y-1/2 text-on-surface-variant/40 hover:text-primary transition-colors">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
-                            </button>
+                            <input type="password" name="password" required value="" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium shadow-sm hover:border-primary/20 text-primary">
                         </div>
                     </div>
                 </div>
 
                 <div class="flex items-center gap-3 ml-1 mb-6 mt-4">
                     <div class="relative flex items-center">
-                        <input type="checkbox" id="remember" class="w-5 h-5 rounded border-outline-variant bg-white text-primary focus:ring-primary/20 cursor-pointer shadow-sm">
+                        <input type="checkbox" name="remember" id="remember" class="w-5 h-5 rounded border-outline-variant bg-white text-primary focus:ring-primary/20 cursor-pointer shadow-sm">
                     </div>
                     <label for="remember" class="text-[13px] font-bold text-on-surface-variant cursor-pointer">Keep me signed in</label>
                 </div>
@@ -90,7 +138,7 @@
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <a href="register.php?role=seeker" class="flex items-center justify-start gap-3 p-4 px-5 rounded-2xl bg-white border border-outline-variant/30 hover:border-primary hover:shadow-lg transition-all group cursor-pointer shadow-sm">
+                <a href="register.php" class="flex items-center justify-start gap-3 p-4 px-5 rounded-2xl bg-white border border-outline-variant/30 hover:border-primary hover:shadow-lg transition-all group cursor-pointer shadow-sm">
                     <div class="w-10 h-10 rounded-xl bg-primary/5 flex items-center justify-center text-primary group-hover:bg-primary group-hover:text-white transition-all shrink-0">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
                     </div>
@@ -99,7 +147,7 @@
                         <p class="text-[9px] text-on-surface-variant/50 uppercase tracking-widest font-bold mt-0.5">Students / Talent</p>
                     </div>
                 </a>
-                <a href="register.php?role=employer" class="flex items-center justify-start gap-3 p-4 px-5 rounded-2xl bg-white border border-outline-variant/30 hover:border-accent hover:shadow-lg transition-all group cursor-pointer shadow-sm">
+                <a href="register.php" class="flex items-center justify-start gap-3 p-4 px-5 rounded-2xl bg-white border border-outline-variant/30 hover:border-accent hover:shadow-lg transition-all group cursor-pointer shadow-sm">
                     <div class="w-10 h-10 rounded-xl bg-accent/5 flex items-center justify-center text-accent group-hover:bg-accent group-hover:text-white transition-all shrink-0">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
                     </div>

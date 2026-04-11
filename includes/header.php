@@ -1,3 +1,4 @@
+<?php include_once 'config.php'; ?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -78,4 +79,5 @@
     </style>
 </head>
 
-<body class="min-h-[100svh] flex flex-col bg-surface text-on-surface antialiased selection:bg-primary/20 selection:text-primary w-full overflow-x-hidden">
+<body
+    class="min-h-[100svh] flex flex-col bg-surface text-on-surface antialiased selection:bg-primary/20 selection:text-primary w-full overflow-x-hidden">

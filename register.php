@@ -1,4 +1,66 @@
-<?php include 'includes/header.php'; ?>
+<?php 
+require_once 'includes/config.php';
+require_once 'includes/functions.php';
+
+$error = '';
+$success = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim($_POST['name'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
+    $role = $_POST['role'] ?? 'candidate';
+    $terms = isset($_POST['terms']);
+
+    if (empty($name) || empty($email) || empty($password)) {
+        $error = "All fields are required.";
+    } elseif (!$terms) {
+        $error = "You must agree to the Mandate and Privacy Logic.";
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = "Invalid email format.";
+    } else {
+        // Check if email exists
+        $stmt = $conn->prepare("SELECT id FROM users WHERE email = ?");
+        $stmt->bind_param("s", $email);
+        $stmt->execute();
+        if ($stmt->get_result()->num_rows > 0) {
+            $error = "Email already registered.";
+        } else {
+            // Hash password
+            $hashedPass = password_hash($password, PASSWORD_DEFAULT);
+            $status = 'Pending';
+            
+            $conn->begin_transaction();
+            try {
+                // Insert user
+                $stmt = $conn->prepare("INSERT INTO users (name, email, password_hash, role, status) VALUES (?, ?, ?, ?, ?)");
+                $stmt->bind_param("sssss", $name, $email, $hashedPass, $role, $status);
+                $stmt->execute();
+                $userId = $conn->insert_id;
+
+                // Create profile based on role
+                if ($role === 'candidate') {
+                    $stmt = $conn->prepare("INSERT INTO profiles_candidate (user_id) VALUES (?)");
+                    $stmt->bind_param("i", $userId);
+                } else {
+                    $stmt = $conn->prepare("INSERT INTO profiles_employer (user_id, company_name) VALUES (?, ?)");
+                    $stmt->bind_param("is", $userId, $name);
+                }
+                $stmt->execute();
+
+                $conn->commit();
+                $success = "Account constructed successfully. Redirecting to login...";
+                header("refresh:2;url=login.php");
+            } catch (Exception $e) {
+                $conn->rollback();
+                $error = "An error occurred: " . $e->getMessage();
+            }
+        }
+    }
+}
+
+include 'includes/header.php'; 
+?>
 
 <main class="flex-1 flex flex-col md:flex-row min-h-screen bg-white">
     <!-- Left Section: Branding & Selling Points (Hidden on Mobile) -->
@@ -53,16 +115,28 @@
                 <p class="text-on-surface-variant font-medium text-base italic opacity-80">Step into a workspace designed for architectural growth.</p>
             </div>
 
+            <?php if ($error): ?>
+                <div class="p-4 rounded-xl bg-red-50 border border-red-100 text-red-600 text-sm font-bold text-center">
+                    <?= $error ?>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($success): ?>
+                <div class="p-4 rounded-xl bg-green-50 border border-green-100 text-green-600 text-sm font-bold text-center">
+                    <?= $success ?>
+                </div>
+            <?php endif; ?>
+
             <!-- Path Selection -->
             <div class="space-y-4">
                 <p class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Select Your Protocol</p>
                 <div class="grid grid-cols-2 gap-4">
-                    <button class="flex flex-col items-center p-6 rounded-2xl bg-primary text-white shadow-xl shadow-primary/20 ring-4 ring-primary/5 transition-all text-center group">
+                    <button type="button" onclick="setRole('candidate')" id="btn-candidate" class="role-btn flex flex-col items-center p-6 rounded-2xl bg-primary text-white shadow-xl shadow-primary/20 ring-4 ring-primary/5 transition-all text-center group">
                         <svg class="w-7 h-7 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 14l9-5-9-5-9 5 9 5zm0 0l9-5-9-5-9 5 9 5zm0 0v6m0 0l9-5-9-5-9 5 9 5z"></path></svg>
                         <span class="font-bold text-base">Job Seeker</span>
                         <span class="text-[9px] font-bold uppercase tracking-widest opacity-60 mt-1">Student / Graduate</span>
                     </button>
-                    <button class="flex flex-col items-center p-6 rounded-2xl bg-white border border-outline-variant/30 text-on-surface hover:bg-white hover:border-primary hover:shadow-lg transition-all text-center group">
+                    <button type="button" onclick="setRole('employer')" id="btn-employer" class="role-btn flex flex-col items-center p-6 rounded-2xl bg-white border border-outline-variant/30 text-on-surface hover:bg-white hover:border-primary hover:shadow-lg transition-all text-center group">
                         <svg class="w-7 h-7 mb-3 text-on-surface-variant/20 group-hover:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
                         <span class="font-bold text-base text-primary">Employer</span>
                         <span class="text-[9px] font-bold uppercase tracking-widest opacity-60 mt-1">Company / Studio</span>
@@ -70,32 +144,31 @@
                 </div>
             </div>
 
-            <form action="#" class="space-y-6">
+            <form method="POST" action="register.php" class="space-y-6">
+                <input type="hidden" name="role" id="role-input" value="candidate">
+                
                 <div class="grid grid-cols-2 gap-4">
                     <div class="space-y-2">
-                        <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Identity Location</label>
-                        <input type="text" placeholder="e.g. A. Sterling" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30">
+                        <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Identity Location (Name)</label>
+                        <input type="text" name="name" required placeholder="e.g. A. Sterling" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30">
                     </div>
                     
                     <div class="space-y-2">
-                        <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Digital Identity</label>
-                        <input type="email" placeholder="e.g. alex@studio.cm" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30">
+                        <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Digital Identity (Email)</label>
+                        <input type="email" name="email" required placeholder="e.g. alex@studio.cm" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20 placeholder-on-surface-variant/30">
                     </div>
                 </div>
 
                 <div class="space-y-2">
                     <label class="text-[11px] font-bold text-primary uppercase tracking-[0.1em] ml-1 opacity-70">Security Matrix (Password)</label>
                     <div class="relative">
-                        <input type="password" value="••••••••" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20">
-                        <button type="button" class="absolute right-4 top-1/2 -translate-y-1/2 text-on-surface-variant/40 hover:text-primary transition-colors">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
-                        </button>
+                        <input type="password" name="password" required value="" class="w-full px-5 py-4 rounded-xl bg-white border border-outline-variant/30 focus:border-primary focus:ring-4 focus:ring-primary/5 transition-all outline-none text-base font-medium text-primary shadow-sm hover:border-primary/20">
                     </div>
                 </div>
 
                 <div class="flex items-center gap-3 ml-1 pb-2 pt-2">
                     <div class="relative flex items-center">
-                        <input type="checkbox" id="terms" class="w-5 h-5 rounded border-outline-variant bg-white text-primary focus:ring-primary/20 cursor-pointer shadow-sm">
+                        <input type="checkbox" name="terms" id="terms" class="w-5 h-5 rounded border-outline-variant bg-white text-primary focus:ring-primary/20 cursor-pointer shadow-sm">
                     </div>
                     <label for="terms" class="text-[11px] font-bold text-on-surface-variant leading-relaxed cursor-pointer">
                         I confirm adherence to the <a href="#" class="text-primary hover:underline">Mandate</a> and <a href="#" class="text-primary hover:underline">Privacy Logic</a>.
@@ -115,6 +188,35 @@
         </div>
     </section>
 </main>
+
+<script>
+function setRole(role) {
+    document.getElementById('role-input').value = role;
+    
+    // Reset styles
+    document.querySelectorAll('.role-btn').forEach(btn => {
+        btn.classList.replace('bg-primary', 'bg-white');
+        btn.classList.replace('text-white', 'text-on-surface');
+        btn.classList.add('border', 'border-outline-variant/30');
+        btn.classList.remove('shadow-xl', 'shadow-primary/20', 'ring-4', 'ring-primary/5');
+        
+        const svg = btn.querySelector('svg');
+        svg.classList.add('text-on-surface-variant/20');
+        svg.classList.remove('text-white');
+    });
+    
+    // Apply active styles
+    const activeBtn = document.getElementById('btn-' + role);
+    activeBtn.classList.replace('bg-white', 'bg-primary');
+    activeBtn.classList.replace('text-on-surface', 'text-white');
+    activeBtn.classList.remove('border', 'border-outline-variant/30');
+    activeBtn.classList.add('shadow-xl', 'shadow-primary/20', 'ring-4', 'ring-primary/5');
+    
+    const activeSvg = activeBtn.querySelector('svg');
+    activeSvg.classList.remove('text-on-surface-variant/20');
+    activeSvg.classList.add('text-white');
+}
+</script>
 
 </body>
 </html>

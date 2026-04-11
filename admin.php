@@ -1,7 +1,115 @@
 <?php
+require_once 'includes/config.php';
+require_once 'includes/functions.php';
+
+redirectIfNotLoggedIn();
+redirectIfWrongRole(['admin']);
+
+$userId = $_SESSION['user_id'];
 $view = isset($_GET['view']) ? $_GET['view'] : 'dashboard';
 $allowed_views = ['dashboard', 'users', 'jobs', 'settings'];
 if (!in_array($view, $allowed_views)) $view = 'dashboard';
+
+// ============================================================
+// ADMIN ACTION CONTROLLER
+// ============================================================
+$message = '';
+$error = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+
+    // User Moderation
+    if ($action === 'update_user_status') {
+        $targetId = (int)$_POST['target_id'];
+        $newStatus = $conn->real_escape_string($_POST['status']);
+        $conn->query("UPDATE users SET status = '$newStatus' WHERE id = $targetId");
+        $message = "User status updated to $newStatus.";
+    }
+
+    if ($action === 'delete_user') {
+        $targetId = (int)$_POST['target_id'];
+        $conn->query("DELETE FROM users WHERE id = $targetId");
+        $message = "User account purged successfully.";
+    }
+
+    // Job Moderation
+    if ($action === 'update_job_status') {
+        $jobId = (int)$_POST['job_id'];
+        $newStatus = $conn->real_escape_string($_POST['status']);
+        $conn->query("UPDATE jobs SET status = '$newStatus' WHERE id = $jobId");
+        $message = "Job status updated to $newStatus.";
+    }
+
+    if ($action === 'toggle_featured') {
+        $jobId = (int)$_POST['job_id'];
+        $conn->query("UPDATE jobs SET is_featured = NOT is_featured WHERE id = $jobId");
+        $message = "Featured status toggled.";
+    }
+
+    if ($action === 'delete_job') {
+        $jobId = (int)$_POST['job_id'];
+        $conn->query("DELETE FROM jobs WHERE id = $jobId");
+        $message = "Listing removed successfully.";
+    }
+
+    // Profile Management
+    if ($action === 'update_profile') {
+        $name = $conn->real_escape_string($_POST['name']);
+        $email = $conn->real_escape_string($_POST['email']);
+        if ($conn->query("UPDATE users SET name = '$name', email = '$email' WHERE id = $userId")) {
+            $message = "Administrative profile updated.";
+        } else {
+            $error = "Update failed: " . $conn->error;
+        }
+    }
+
+    if ($action === 'update_password') {
+        $current = $_POST['current_password'];
+        $new = $_POST['new_password'];
+        $confirm = $_POST['confirm_password'];
+
+        $user = $conn->query("SELECT password_hash FROM users WHERE id = $userId")->fetch_assoc();
+        if (password_verify($current, $user['password_hash'])) {
+            if ($new === $confirm) {
+                $hash = password_hash($new, PASSWORD_DEFAULT);
+                $conn->query("UPDATE users SET password_hash = '$hash' WHERE id = $userId");
+                $message = "Security credentials updated.";
+            } else { $error = "New passwords do not match."; }
+        } else { $error = "Current password incorrect."; }
+    }
+    if ($action === 'update_avatar') {
+        if (isset($_FILES['avatar']) && $_FILES['avatar']['error'] === 0) {
+            $targetDir = "uploads/avatars/";
+            if (!is_dir($targetDir)) mkdir($targetDir, 0777, true);
+            
+            $fileExt = pathinfo($_FILES['avatar']['name'], PATHINFO_EXTENSION);
+            $fileName = "admin_" . time() . "." . $fileExt;
+            $targetFile = $targetDir . $fileName;
+
+            if (move_uploaded_file($_FILES['avatar']['tmp_name'], $targetFile)) {
+                // Delete old avatar if exists
+                if (!empty($admin['avatar_path']) && file_exists($admin['avatar_path'])) {
+                    unlink($admin['avatar_path']);
+                }
+                $conn->query("UPDATE users SET avatar_path = '$targetFile' WHERE id = $userId");
+                $message = "Administrative identity visual updated.";
+            } else { $error = "Upload failed."; }
+        }
+    }
+}
+
+// ============================================================
+// DATA FETCHING (DASHBOARD & SIDEBAR)
+// ============================================================
+// Sidebar Stats
+$totalUsers = $conn->query("SELECT COUNT(*) as count FROM users")->fetch_assoc()['count'];
+$totalPosts = $conn->query("SELECT COUNT(*) as count FROM jobs")->fetch_assoc()['count'];
+$pendingPosts = $conn->query("SELECT COUNT(*) as count FROM jobs WHERE status = 'Pending'")->fetch_assoc()['count'];
+
+// Admin Data for Settings
+$admin = $conn->query("SELECT * FROM users WHERE id = $userId")->fetch_assoc();
+
 include 'includes/header.php';
 ?>
 <style>
@@ -45,14 +153,22 @@ include 'includes/header.php';
 
             <!-- Platform Summary tiles in sidebar -->
             <div class="mb-6 grid grid-cols-2 gap-2">
-                <?php
-                $tiles = [['v'=>'12.4k','l'=>'Users'],['v'=>'843','l'=>'Posts'],['v'=>'98%','l'=>'Uptime'],['v'=>'18','l'=>'Pending']];
-                foreach ($tiles as $t): ?>
                 <div class="bg-surface-low rounded-xl p-3 text-center border border-outline-variant/10">
-                    <p class="text-lg font-display font-extrabold text-primary leading-none"><?= $t['v'] ?></p>
-                    <p class="text-[8px] text-on-surface-variant/40 font-bold uppercase tracking-widest mt-0.5"><?= $t['l'] ?></p>
+                    <p class="text-lg font-display font-extrabold text-primary leading-none"><?= $totalUsers ?></p>
+                    <p class="text-[8px] text-on-surface-variant/40 font-bold uppercase tracking-widest mt-0.5">Users</p>
                 </div>
-                <?php endforeach; ?>
+                <div class="bg-surface-low rounded-xl p-3 text-center border border-outline-variant/10">
+                    <p class="text-lg font-display font-extrabold text-primary leading-none"><?= $totalPosts ?></p>
+                    <p class="text-[8px] text-on-surface-variant/40 font-bold uppercase tracking-widest mt-0.5">Posts</p>
+                </div>
+                <div class="bg-surface-low rounded-xl p-3 text-center border border-outline-variant/10">
+                    <p class="text-lg font-display font-extrabold text-primary leading-none">99%</p>
+                    <p class="text-[8px] text-on-surface-variant/40 font-bold uppercase tracking-widest mt-0.5">Uptime</p>
+                </div>
+                <div class="bg-surface-low rounded-xl p-3 text-center border border-outline-variant/10">
+                    <p class="text-lg font-display font-extrabold text-primary leading-none"><?= $pendingPosts ?></p>
+                    <p class="text-[8px] text-on-surface-variant/40 font-bold uppercase tracking-widest mt-0.5">Pending</p>
+                </div>
             </div>
 
             <!-- Nav -->
@@ -77,7 +193,7 @@ include 'includes/header.php';
                         <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
                         Public Site
                     </a>
-                    <a href="login.php" class="nav-link text-sm text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3">
+                    <a href="logout.php" class="nav-link text-sm text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3">
                         <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
                         Logout
                     </a>
@@ -102,6 +218,24 @@ include 'includes/header.php';
     <main class="main-panel bg-surface">
         <div class="px-6 md:px-10 lg:px-14 xl:px-20 py-10">
 
+        <!-- Global Action Feedback -->
+        <?php if($message): ?>
+        <div class="mb-8 p-5 bg-green-50 border border-green-100 rounded-2xl flex items-center gap-4 animate-in slide-in-from-top duration-500">
+            <div class="w-10 h-10 rounded-xl bg-green-500 text-white flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+            </div>
+            <p class="text-sm font-bold text-green-700"><?= $message ?></p>
+        </div>
+        <?php endif; ?>
+        <?php if($error): ?>
+        <div class="mb-8 p-5 bg-red-50 border border-red-100 rounded-2xl flex items-center gap-4 animate-in slide-in-from-top duration-500">
+            <div class="w-10 h-10 rounded-xl bg-red-500 text-white flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+            </div>
+            <p class="text-sm font-bold text-red-700"><?= $error ?></p>
+        </div>
+        <?php endif; ?>
+
         <?php if ($view === 'dashboard'): ?>
         <!-- ==================== OVERVIEW ==================== -->
         <header class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-5">
@@ -124,11 +258,14 @@ include 'includes/header.php';
         <!-- KPI Grid -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-5 mb-10">
             <?php
+            $activeCount = $conn->query("SELECT COUNT(*) as count FROM jobs WHERE status = 'Active'")->fetch_assoc()['count'];
+            $internshipCount = $conn->query("SELECT COUNT(*) as count FROM jobs WHERE type = 'Internship'")->fetch_assoc()['count'];
+            
             $kpis = [
-                ['v'=>'12,482', 'l'=>'Total Users',      'trend'=>'+12%',  'icon'=>'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z', 'up'=>true],
-                ['v'=>'843',    'l'=>'Active Listings',  'trend'=>'+4%',   'icon'=>'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2', 'up'=>true],
-                ['v'=>'187',    'l'=>'Internships',      'trend'=>'+22%',  'icon'=>'M12 14l9-5-9-5-9 5 9 5zm0 0l6-3.3M12 14v7', 'up'=>true],
-                ['v'=>'18',     'l'=>'Pending Reviews',  'trend'=>'Action','icon'=>'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z', 'up'=>false],
+                ['v'=>number_format($totalUsers), 'l'=>'Total Users',      'trend'=>'+0%',  'icon'=>'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z', 'up'=>true],
+                ['v'=>number_format($activeCount), 'l'=>'Active Listings',  'trend'=>'+0%',   'icon'=>'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2', 'up'=>true],
+                ['v'=>number_format($internshipCount), 'l'=>'Internships',      'trend'=>'+0%',  'icon'=>'M12 14l9-5-9-5-9 5 9 5zm0 0l6-3.3M12 14v7', 'up'=>true],
+                ['v'=>number_format($pendingPosts), 'l'=>'Pending Reviews',  'trend'=>'Action','icon'=>'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z', 'up'=>false],
             ];
             foreach ($kpis as $k): ?>
             <div class="card p-6 group hover:-translate-y-1 transition-all bg-white">
@@ -165,34 +302,35 @@ include 'includes/header.php';
                         </thead>
                         <tbody class="divide-y divide-outline-variant/10">
                             <?php
-                            $users = [
-                                ['name'=>'Ambe Njoh',    'email'=>'ambe@example.cm',   'role'=>'Candidate','status'=>'Verified','joined'=>'Jan 2024','init'=>'AN'],
-                                ['name'=>'Sarah Kamga',  'email'=>'sarah.k@tech.cm',   'role'=>'Employer', 'status'=>'Pending', 'joined'=>'Feb 2024','avatar'=>'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=100'],
-                                ['name'=>'Njike Clovis', 'email'=>'njike@fintech.cm',  'role'=>'Candidate','status'=>'Verified','joined'=>'Mar 2024','init'=>'NC'],
-                                ['name'=>'Bih Agnes',    'email'=>'bih.agnes@gmail.cm','role'=>'Employer', 'status'=>'Flagged', 'joined'=>'Mar 2024','init'=>'BA'],
-                            ];
-                            foreach ($users as $u):
-                                $sc = ['Verified'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700'][$u['status']];
+                            $recentUsers = $conn->query("SELECT u.*, pc.avatar_path, pe.company_logo_path 
+                                FROM users u 
+                                LEFT JOIN profiles_candidate pc ON u.id = pc.user_id 
+                                LEFT JOIN profiles_employer pe ON u.id = pe.user_id 
+                                ORDER BY u.created_at DESC LIMIT 5");
+                            while ($u = $recentUsers->fetch_assoc()):
+                                $sc = ['Verified'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700'][$u['status']] ?? 'bg-surface-low text-on-surface-variant/40';
+                                $avatar = $u['role'] === 'candidate' ? $u['avatar_path'] : $u['company_logo_path'];
+                                $initials = strtoupper(substr($u['name'], 0, 2));
                             ?>
                             <tr class="group hover:bg-surface-low/50 transition-colors">
                                 <td class="py-4 pl-8">
                                     <div class="flex items-center gap-3">
-                                        <?php if (isset($u['init'])): ?>
-                                        <div class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary font-bold text-sm shrink-0"><?= $u['init'] ?></div>
+                                        <?php if ($avatar): ?>
+                                        <img src="<?= $avatar ?>" class="w-10 h-10 rounded-xl object-cover shrink-0 grayscale group-hover:grayscale-0 transition-all">
                                         <?php else: ?>
-                                        <img src="<?= $u['avatar'] ?>" class="w-10 h-10 rounded-xl object-cover shrink-0 grayscale group-hover:grayscale-0 transition-all">
+                                        <div class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary font-bold text-sm shrink-0"><?= $initials ?></div>
                                         <?php endif; ?>
                                         <div class="min-w-0">
-                                            <p class="font-bold text-primary text-sm truncate"><?= $u['name'] ?></p>
-                                            <p class="text-[10px] text-on-surface-variant/50 font-medium truncate"><?= $u['email'] ?></p>
+                                            <p class="font-bold text-primary text-sm truncate"><?= htmlspecialchars($u['name']) ?></p>
+                                            <p class="text-[10px] text-on-surface-variant/50 font-medium truncate"><?= htmlspecialchars($u['email']) ?></p>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="py-4"><span class="text-xs font-semibold text-primary/70"><?= $u['role'] ?></span></td>
+                                <td class="py-4"><span class="text-xs font-semibold text-primary/70 capitalize"><?= $u['role'] ?></span></td>
                                 <td class="py-4"><span class="px-2.5 py-1 rounded-full text-[9px] font-bold uppercase <?= $sc ?>"><?= $u['status'] ?></span></td>
-                                <td class="py-4 pr-8"><span class="text-xs text-on-surface-variant/50 font-medium"><?= $u['joined'] ?></span></td>
+                                <td class="py-4 pr-8"><span class="text-xs text-on-surface-variant/50 font-medium"><?= date('M Y', strtotime($u['created_at'])) ?></span></td>
                             </tr>
-                            <?php endforeach; ?>
+                            <?php endwhile; ?>
                         </tbody>
                     </table>
                 </div>
@@ -208,20 +346,19 @@ include 'includes/header.php';
                     </div>
                     <div class="p-4 space-y-3">
                         <?php
-                        $recent_jobs = [
-                            ['t'=>'React Developer',          'c'=>'MTN Cameroon',  'type'=>'Job',        'color'=>'border-primary'],
-                            ['t'=>'Marketing Internship',     'c'=>'Orange CM',     'type'=>'Internship', 'color'=>'border-accent'],
-                            ['t'=>'Agricultural Engineer',    'c'=>'AgroBiz',       'type'=>'Job',        'color'=>'border-primary'],
-                        ];
-                        foreach ($recent_jobs as $j): ?>
-                        <div class="p-4 bg-surface-low rounded-xl border-l-4 <?= $j['color'] ?> flex justify-between items-center hover:bg-white hover:shadow-sm transition-all cursor-pointer">
+                        $recentJobs = $conn->query("SELECT j.*, pe.company_name FROM jobs j 
+                            JOIN profiles_employer pe ON j.employer_id = pe.user_id 
+                            ORDER BY j.created_at DESC LIMIT 3");
+                        while ($j = $recentJobs->fetch_assoc()):
+                        ?>
+                        <div onclick="window.location='job-details.php?id=<?= $j['id'] ?>'" class="p-4 bg-surface-low rounded-xl border-l-4 <?= $j['type']==='Internship'?'border-accent':'border-primary' ?> flex justify-between items-center hover:bg-white hover:shadow-sm transition-all cursor-pointer">
                             <div>
-                                <p class="text-sm font-bold text-primary"><?= $j['t'] ?></p>
-                                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-tighter"><?= $j['c'] ?></p>
+                                <p class="text-sm font-bold text-primary truncate max-w-[150px]"><?= htmlspecialchars($j['title']) ?></p>
+                                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-tighter truncate"><?= htmlspecialchars($j['company_name']) ?></p>
                             </div>
                             <span class="text-[8px] font-bold <?= $j['type']==='Internship'?'bg-accent/10 text-accent':'bg-primary/5 text-primary' ?> px-2 py-0.5 rounded uppercase tracking-widest"><?= $j['type'] ?></span>
                         </div>
-                        <?php endforeach; ?>
+                        <?php endwhile; ?>
                     </div>
                 </div>
 
@@ -229,7 +366,7 @@ include 'includes/header.php';
                 <div class="bg-primary p-6 rounded-3xl text-white relative overflow-hidden">
                     <div class="absolute -bottom-8 -right-8 w-32 h-32 bg-white/5 rounded-full blur-3xl"></div>
                     <p class="text-[9px] text-accent font-bold uppercase tracking-widest mb-2">⚡ System Alert</p>
-                    <p class="text-xs text-white/70 font-medium leading-relaxed">18 listings are awaiting your review before going live. Flagged users may need account actions.</p>
+                    <p class="text-xs text-white/70 font-medium leading-relaxed"><?= $pendingPosts ?> listings are awaiting your review before going live. Flagged users may need account actions.</p>
                     <a href="admin.php?view=jobs" class="mt-4 inline-block text-[9px] font-bold text-white bg-white/10 hover:bg-white/20 px-4 py-2 rounded-lg uppercase tracking-widest transition-all">Review Now →</a>
                 </div>
             </div>
@@ -237,21 +374,50 @@ include 'includes/header.php';
 
         <?php elseif ($view === 'users'): ?>
         <!-- ==================== USER MANAGEMENT ==================== -->
+        <?php
+        $role_filter = $_GET['role'] ?? 'all';
+        $status_filter = $_GET['status'] ?? 'all';
+        $search = $conn->real_escape_string($_GET['search'] ?? '');
+
+        $where = ["role != 'admin'"];
+        if ($role_filter === 'candidate') $where[] = "role = 'candidate'";
+        if ($role_filter === 'employer') $where[] = "role = 'employer'";
+        if ($status_filter === 'pending') $where[] = "status = 'Pending'";
+        if ($status_filter === 'flagged') $where[] = "status = 'Flagged'";
+        if ($search) $where[] = "(name LIKE '%$search%' OR email LIKE '%$search%')";
+
+        $where_clause = implode(' AND ', $where);
+        
+        // Count for simple pagination (mocked)
+        $total_filtered = $conn->query("SELECT COUNT(*) as count FROM users WHERE $where_clause")->fetch_assoc()['count'];
+
+        $allUsersQuery = $conn->query("SELECT u.*, pc.completion_percentage, pc.avatar_path, pe.company_logo_path 
+            FROM users u 
+            LEFT JOIN profiles_candidate pc ON u.id = pc.user_id 
+            LEFT JOIN profiles_employer pe ON u.id = pe.user_id 
+            WHERE $where_clause 
+            ORDER BY u.created_at DESC");
+        ?>
         <header class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-5">
             <div>
                 <h1 class="text-4xl font-display font-extrabold text-primary mb-2">User Management</h1>
                 <p class="text-on-surface-variant font-medium">Monitor, verify, and manage all registered accounts.</p>
             </div>
             <div class="relative w-full lg:w-72 group">
-                <input type="text" placeholder="Search users..." class="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-white border border-outline-variant/30 focus:border-primary transition-all font-medium text-sm outline-none shadow-sm">
-                <svg class="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant/30 group-focus-within:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                <form action="admin.php" method="GET">
+                    <input type="hidden" name="view" value="users">
+                    <input type="text" name="search" value="<?= htmlspecialchars($search) ?>" placeholder="Search users..." class="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-white border border-outline-variant/30 focus:border-primary transition-all font-medium text-sm outline-none shadow-sm">
+                    <svg class="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant/30 group-focus-within:text-primary transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                </form>
             </div>
         </header>
 
         <div class="flex gap-3 mb-8 flex-wrap">
-            <?php foreach (['All Users', 'Candidates', 'Employers', 'Pending', 'Flagged'] as $i => $tab): ?>
-            <button class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $i===0?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>"><?= $tab ?></button>
-            <?php endforeach; ?>
+            <a href="admin.php?view=users" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= ($role_filter==='all' && $status_filter==='all')?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">All Users</a>
+            <a href="admin.php?view=users&role=candidate" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $role_filter==='candidate'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Candidates</a>
+            <a href="admin.php?view=users&role=employer" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $role_filter==='employer'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Employers</a>
+            <a href="admin.php?view=users&status=pending" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $status_filter==='pending'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Pending</a>
+            <a href="admin.php?view=users&status=flagged" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $status_filter==='flagged'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Flagged</a>
         </div>
 
         <div class="bg-white rounded-3xl border border-outline-variant/20 overflow-hidden">
@@ -268,58 +434,63 @@ include 'includes/header.php';
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-outline-variant/10">
-                        <?php
-                        $all_users = [
-                            ['name'=>'Ambe Njoh',    'email'=>'ambe@example.cm',    'role'=>'Candidate','status'=>'Verified','joined'=>'Jan 2024','score'=>87, 'init'=>'AN'],
-                            ['name'=>'Sarah Kamga',  'email'=>'sarah.k@tech.cm',    'role'=>'Employer', 'status'=>'Pending', 'joined'=>'Feb 2024','score'=>null,'avatar'=>'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=100'],
-                            ['name'=>'Njike Clovis', 'email'=>'njike@fintech.cm',   'role'=>'Candidate','status'=>'Verified','joined'=>'Mar 2024','score'=>72, 'init'=>'NC'],
-                            ['name'=>'Bih Agnes',    'email'=>'bih.agnes@gmail.cm', 'role'=>'Employer', 'status'=>'Flagged', 'joined'=>'Mar 2024','score'=>null,'init'=>'BA'],
-                            ['name'=>'Roland Mbu',   'email'=>'roland.m@orange.cm', 'role'=>'Candidate','status'=>'Verified','joined'=>'Apr 2024','score'=>93, 'init'=>'RM'],
-                        ];
-                        foreach ($all_users as $u):
-                            $sc = ['Verified'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700'][$u['status']];
+                        <?php while ($u = $allUsersQuery->fetch_assoc()): 
+                            $sc = ['Verified'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700'][$u['status']] ?? 'bg-surface-low text-on-surface-variant/40';
+                            $avatar = $u['role'] === 'candidate' ? $u['avatar_path'] : $u['company_logo_path'];
+                            $initials = strtoupper(substr($u['name'], 0, 2));
+                            $score = $u['completion_percentage'];
                         ?>
                         <tr class="group hover:bg-surface-low/40 transition-colors">
                             <td class="py-5 pl-8">
                                 <div class="flex items-center gap-4">
-                                    <?php if (isset($u['init'])): ?>
-                                    <div class="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center text-primary font-bold shrink-0"><?= $u['init'] ?></div>
+                                    <?php if ($avatar): ?>
+                                    <img src="<?= $avatar ?>" class="w-11 h-11 rounded-xl object-cover shrink-0 grayscale group-hover:grayscale-0 transition-all">
                                     <?php else: ?>
-                                    <img src="<?= $u['avatar'] ?>" class="w-11 h-11 rounded-xl object-cover shrink-0 grayscale group-hover:grayscale-0 transition-all">
+                                    <div class="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center text-primary font-bold shrink-0"><?= $initials ?></div>
                                     <?php endif; ?>
                                     <div class="min-w-0">
-                                        <p class="font-bold text-primary text-sm"><?= $u['name'] ?></p>
-                                        <p class="text-[10px] text-on-surface-variant/50 font-medium"><?= $u['email'] ?></p>
+                                        <p class="font-bold text-primary text-sm"><?= htmlspecialchars($u['name']) ?></p>
+                                        <p class="text-[10px] text-on-surface-variant/50 font-medium truncate max-w-[150px]"><?= htmlspecialchars($u['email']) ?></p>
                                     </div>
                                 </div>
                             </td>
-                            <td class="py-5"><span class="text-xs font-semibold text-primary/70"><?= $u['role'] ?></span></td>
+                            <td class="py-5"><span class="text-xs font-semibold text-primary/70 capitalize"><?= $u['role'] ?></span></td>
                             <td class="py-5">
-                                <?php if ($u['score']): ?>
+                                <?php if ($u['role'] === 'candidate'): ?>
                                 <div class="flex items-center gap-2">
                                     <div class="w-20 h-1.5 bg-surface-low rounded-full overflow-hidden">
-                                        <div class="h-full <?= $u['score']>=80?'bg-green-500':($u['score']>=60?'bg-accent':'bg-red-400') ?> rounded-full" style="width:<?= $u['score'] ?>%"></div>
+                                        <div class="h-full <?= $score>=80?'bg-green-500':($score>=50?'bg-accent':'bg-red-400') ?> rounded-full" style="width:<?= $score ?>%"></div>
                                     </div>
-                                    <span class="text-xs font-bold text-primary"><?= $u['score'] ?>%</span>
+                                    <span class="text-xs font-bold text-primary"><?= $score ?>%</span>
                                 </div>
                                 <?php else: ?>
-                                <span class="text-[9px] text-on-surface-variant/30 font-medium">N/A (Employer)</span>
+                                <span class="text-[9px] text-on-surface-variant/30 font-medium tracking-tight">Recruiter Protocol</span>
                                 <?php endif; ?>
                             </td>
                             <td class="py-5"><span class="px-3 py-1 rounded-full text-[9px] font-bold uppercase <?= $sc ?>"><?= $u['status'] ?></span></td>
-                            <td class="py-5"><span class="text-xs text-on-surface-variant/50 font-medium"><?= $u['joined'] ?></span></td>
+                            <td class="py-5"><span class="text-xs text-on-surface-variant/50 font-medium"><?= date('M Y', strtotime($u['created_at'])) ?></span></td>
                             <td class="py-5 pr-8">
-                                <div class="flex items-center justify-center gap-2">
-                                    <button class="p-2 rounded-lg hover:bg-primary/5 text-primary/30 hover:text-primary transition-colors" title="View">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                                <form method="POST" class="flex items-center justify-center gap-2">
+                                    <input type="hidden" name="target_id" value="<?= $u['id'] ?>">
+                                    <?php if ($u['status'] !== 'Verified'): ?>
+                                    <button name="action" value="update_user_status" class="p-2 rounded-lg hover:bg-green-50 text-green-400 hover:text-green-600 transition-colors" title="Verify User">
+                                        <input type="hidden" name="status" value="Verified">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
                                     </button>
-                                    <button class="p-2 rounded-lg hover:bg-red-50 text-on-surface-variant/30 hover:text-red-500 transition-colors" title="Delete">
+                                    <?php endif; ?>
+                                    <?php if ($u['status'] !== 'Flagged'): ?>
+                                    <button name="action" value="update_user_status" class="p-2 rounded-lg hover:bg-red-50 text-red-400 hover:text-red-500 transition-colors" title="Flag User">
+                                        <input type="hidden" name="status" value="Flagged">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                                    </button>
+                                    <?php endif; ?>
+                                    <button name="action" value="delete_user" onclick="return confirm('Purge this account permanently?')" class="p-2 rounded-lg hover:bg-red-50 text-on-surface-variant/30 hover:text-red-600 transition-colors" title="Delete">
                                         <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9z" clip-rule="evenodd"></path></svg>
                                     </button>
-                                </div>
+                                </form>
                             </td>
                         </tr>
-                        <?php endforeach; ?>
+                        <?php endwhile; ?>
                     </tbody>
                 </table>
             </div>
@@ -337,61 +508,86 @@ include 'includes/header.php';
 
         <?php elseif ($view === 'jobs'): ?>
         <!-- ==================== LISTINGS ==================== -->
+        <?php
+        $type_filter = $_GET['type'] ?? 'all';
+        $status_filter = $_GET['status'] ?? 'all';
+        $category_filter = $_GET['category'] ?? 'all';
+
+        $where = ["1=1"];
+        if ($type_filter === 'internship') $where[] = "j.type = 'Internship'";
+        if ($type_filter === 'job') $where[] = "j.type != 'Internship'";
+        if ($status_filter === 'active') $where[] = "j.status = 'Active'";
+        if ($status_filter === 'pending') $where[] = "j.status = 'Pending'";
+        if ($status_filter === 'flagged') $where[] = "j.status = 'Flagged'";
+        if ($status_filter === 'expired') $where[] = "j.status = 'Expired'";
+
+        $where_clause = implode(' AND ', $where);
+
+        $allJobsQuery = $conn->query("SELECT j.*, pe.company_name, pe.company_logo_path,
+            (SELECT COUNT(*) FROM applications WHERE job_id = j.id) as app_count
+            FROM jobs j 
+            JOIN profiles_employer pe ON j.employer_id = pe.user_id 
+            WHERE $where_clause 
+            ORDER BY j.created_at DESC");
+            
+        $jobCount = $conn->query("SELECT COUNT(*) as count FROM jobs WHERE type != 'Internship'")->fetch_assoc()['count'];
+        $internCount = $conn->query("SELECT COUNT(*) as count FROM jobs WHERE type = 'Internship'")->fetch_assoc()['count'];
+        ?>
         <header class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-10 gap-5">
             <div>
                 <h1 class="text-4xl font-display font-extrabold text-primary mb-2">Jobs & Internships</h1>
                 <p class="text-on-surface-variant font-medium">Moderate, feature, and manage all platform postings.</p>
             </div>
             <div class="flex flex-wrap gap-3">
-                <span class="bg-primary/5 text-primary font-bold px-5 py-2.5 rounded-xl border border-primary/10 text-sm">656 Jobs</span>
-                <span class="bg-accent/5 text-accent font-bold px-5 py-2.5 rounded-xl border border-accent/10 text-sm">187 Internships</span>
+                <span class="bg-primary/5 text-primary font-bold px-5 py-2.5 rounded-xl border border-primary/10 text-sm"><?= $jobCount ?> Jobs</span>
+                <span class="bg-accent/5 text-accent font-bold px-5 py-2.5 rounded-xl border border-accent/10 text-sm"><?= $internCount ?> Internships</span>
             </div>
         </header>
 
         <div class="flex gap-3 mb-8 flex-wrap">
-            <?php foreach (['All','Active','Internships','Jobs','Pending','Flagged','Expired'] as $i => $tab): ?>
-            <button class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $i===0?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>"><?= $tab ?></button>
-            <?php endforeach; ?>
+            <a href="admin.php?view=jobs" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= ($type_filter==='all' && $status_filter==='all')?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">All</a>
+            <a href="admin.php?view=jobs&status=active" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $status_filter==='active'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Active</a>
+            <a href="admin.php?view=jobs&type=internship" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $type_filter==='internship'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Internships</a>
+            <a href="admin.php?view=jobs&type=job" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $type_filter==='job'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Jobs</a>
+            <a href="admin.php?view=jobs&status=pending" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $status_filter==='pending'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Pending</a>
+            <a href="admin.php?view=jobs&status=flagged" class="px-5 py-2.5 rounded-xl text-sm font-bold transition-all <?= $status_filter==='flagged'?'bg-primary text-white shadow-lg shadow-primary/20':'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>">Flagged</a>
         </div>
 
         <div class="space-y-5">
-            <?php
-            $all_jobs = [
-                ['t'=>'Senior Full-Stack Engineer',   'c'=>'Elevate Tech',   'loc'=>'Douala',  'apps'=>124,'type'=>'Job',        'status'=>'Active', 'featured'=>true],
-                ['t'=>'Marketing Internship',         'c'=>'MTN Cameroon',   'loc'=>'Yaoundé', 'apps'=>56, 'type'=>'Internship', 'status'=>'Active', 'featured'=>false],
-                ['t'=>'HR Specialist',                'c'=>'Fintech Hub',    'loc'=>'Remote',  'apps'=>89, 'type'=>'Job',        'status'=>'Pending','featured'=>false],
-                ['t'=>'Network Security Architect',   'c'=>'Orange CM',      'loc'=>'Douala',  'apps'=>31, 'type'=>'Job',        'status'=>'Flagged','featured'=>false],
-                ['t'=>'Data Science Internship',      'c'=>'AgroBiz Ltd',    'loc'=>'Buea',    'apps'=>12, 'type'=>'Internship', 'status'=>'Active', 'featured'=>false],
-            ];
-            foreach ($all_jobs as $job):
-                $sc = ['Active'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700','Expired'=>'bg-surface-low text-on-surface-variant/40'][$job['status']];
+            <?php while ($job = $allJobsQuery->fetch_assoc()):
+                $sc = ['Active'=>'bg-green-100 text-green-700','Pending'=>'bg-blue-100 text-blue-700','Flagged'=>'bg-red-100 text-red-700','Expired'=>'bg-surface-low text-on-surface-variant/40'][$job['status']] ?? 'bg-surface-low text-on-surface-variant/40';
             ?>
             <div class="card p-5 md:p-6 flex flex-col sm:flex-row items-start sm:items-center gap-5 group bg-white hover:-translate-y-0.5 transition-all hover:shadow-lg">
                 <div class="flex-1 min-w-0">
                     <div class="flex flex-wrap items-center gap-2 mb-1">
-                        <h3 class="font-display font-extrabold text-primary"><?= $job['t'] ?></h3>
-                        <?php if ($job['featured']): ?><span class="px-2 py-0.5 rounded text-[8px] font-bold uppercase bg-accent text-white">Featured</span><?php endif; ?>
+                        <h3 class="font-display font-extrabold text-primary"><?= htmlspecialchars($job['title']) ?></h3>
+                        <?php if ($job['is_featured']): ?><span class="px-2 py-0.5 rounded text-[8px] font-bold uppercase bg-accent text-white shadow-sm ring-4 ring-accent/5">Featured</span><?php endif; ?>
                         <span class="text-[9px] font-bold uppercase tracking-widest px-2 py-0.5 rounded <?= $job['type']==='Internship'?'bg-accent/10 text-accent':'bg-primary/5 text-primary' ?>"><?= $job['type'] ?></span>
                     </div>
-                    <p class="text-xs text-on-surface-variant/50 font-semibold uppercase tracking-widest"><?= $job['c'] ?> · <?= $job['loc'] ?></p>
+                    <p class="text-xs text-on-surface-variant/50 font-semibold uppercase tracking-widest"><?= htmlspecialchars($job['company_name']) ?> · <?= htmlspecialchars($job['location']) ?></p>
                 </div>
                 <div class="flex items-center gap-5 shrink-0">
-                    <div class="text-center">
-                        <p class="text-2xl font-display font-extrabold text-primary leading-none"><?= $job['apps'] ?></p>
+                    <div class="text-center min-w-[60px]">
+                        <p class="text-2xl font-display font-extrabold text-primary leading-none"><?= $job['app_count'] ?></p>
                         <p class="text-[8px] text-on-surface-variant/40 uppercase tracking-widest">Applicants</p>
                     </div>
                     <span class="px-3 py-1.5 rounded-full text-[9px] font-bold uppercase <?= $sc ?>"><?= $job['status'] ?></span>
-                    <div class="flex gap-2">
-                        <button class="p-2.5 rounded-xl bg-surface-low hover:bg-primary/5 text-on-surface-variant/30 hover:text-primary transition-colors">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                    <form method="POST" class="flex gap-2">
+                        <input type="hidden" name="job_id" value="<?= $job['id'] ?>">
+                        <button name="action" value="update_job_status" class="p-2.5 rounded-xl bg-surface-low hover:bg-green-50 text-on-surface-variant/30 hover:text-green-600 transition-colors" title="Approve">
+                            <input type="hidden" name="status" value="Active">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
                         </button>
-                        <button class="p-2.5 rounded-xl bg-red-50 hover:bg-red-500 text-red-400 hover:text-white transition-colors">
+                        <button name="action" value="toggle_featured" class="p-2.5 rounded-xl bg-surface-low hover:bg-accent/5 text-on-surface-variant/30 hover:text-accent transition-colors" title="Toggle Featured">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.518 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.921-.755 1.688-1.54 1.118l-3.976-2.888a1 1 0 00-1.175 0l-3.976 2.888c-.784.57-1.838-.197-1.539-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"></path></svg>
+                        </button>
+                        <button name="action" value="delete_job" onclick="return confirm('Purge this listing?')" class="p-2.5 rounded-xl bg-red-50 hover:bg-red-500 text-red-400 hover:text-white transition-colors" title="Delete">
                             <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9z" clip-rule="evenodd"></path></svg>
                         </button>
-                    </div>
+                    </form>
                 </div>
             </div>
-            <?php endforeach; ?>
+            <?php endwhile; ?>
         </div>
 
         <?php elseif ($view === 'settings'): ?>
@@ -404,38 +600,44 @@ include 'includes/header.php';
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <div class="lg:col-span-2 space-y-8">
                 <!-- Admin Identity -->
-                <div class="card p-8 border border-outline-variant/10 bg-white">
+                <form method="POST" enctype="multipart/form-data" class="card p-8 border border-outline-variant/10 bg-white">
+                    <input type="hidden" name="action" value="update_profile">
                     <div class="flex items-center gap-6 mb-8">
                         <div class="relative group">
-                            <img src="https://images.unsplash.com/photo-1599566150163-29194dcaad36?auto=format&fit=crop&q=80&w=200" class="w-24 h-24 rounded-3xl object-cover ring-8 ring-primary/5 group-hover:ring-primary/10 transition-all">
-                            <button class="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-primary text-white flex items-center justify-center border-4 border-white shadow-lg hover:scale-110 transition-transform">
+                            <?php $avatar = !empty($admin['avatar_path']) ? $admin['avatar_path'] : 'https://images.unsplash.com/photo-1599566150163-29194dcaad36?auto=format&fit=crop&q=80&w=200'; ?>
+                            <img src="<?= $avatar ?>" class="w-24 h-24 rounded-3xl object-cover ring-8 ring-primary/5 group-hover:ring-primary/10 transition-all">
+                            <label for="avatar_input" class="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-primary text-white flex items-center justify-center border-4 border-white shadow-lg hover:scale-110 transition-transform cursor-pointer">
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
-                            </button>
+                                <input type="file" id="avatar_input" name="avatar" class="hidden" onchange="this.form.submit();">
+                                <input type="hidden" name="action" value="update_avatar">
+                            </label>
                         </div>
                         <div>
-                            <h2 class="text-2xl font-display font-extrabold text-primary">System Admin</h2>
+                            <h2 class="text-2xl font-display font-extrabold text-primary"><?= htmlspecialchars($admin['name']) ?></h2>
                             <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mt-1">MOKUBE Global Operations</p>
                             <span class="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded">● Online</span>
                         </div>
                     </div>
-                    <div class="grid md:grid-cols-2 gap-5">
-                        <div class="space-y-2"><label class="text-[9px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Admin Name</label><input type="text" value="Alexander Sterling" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                        <div class="space-y-2"><label class="text-[9px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Email</label><input type="email" value="a.sterling@mokube.io" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                    <div class="grid md:grid-cols-2 gap-5 mb-6">
+                        <div class="space-y-2"><label class="text-[9px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Admin Name</label><input type="text" name="name" value="<?= htmlspecialchars($admin['name']) ?>" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                        <div class="space-y-2"><label class="text-[9px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Email</label><input type="email" name="email" value="<?= htmlspecialchars($admin['email']) ?>" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
                     </div>
-                </div>
+                    <button type="submit" name="action" value="update_profile" class="btn-primary py-3 px-8">Update Identity</button>
+                </form>
 
                 <!-- Security -->
-                <div class="card p-8 border border-outline-variant/10 bg-white">
+                <form method="POST" class="card p-8 border border-outline-variant/10 bg-white">
+                    <input type="hidden" name="action" value="update_password">
                     <h2 class="text-base font-display font-bold text-primary uppercase tracking-widest mb-7">Security & Access</h2>
                     <div class="space-y-5">
-                        <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Current Password</label><input type="password" value="••••••••••••" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                        <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Current Password</label><input type="password" name="current_password" required class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
                         <div class="grid md:grid-cols-2 gap-5">
-                            <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">New Password</label><input type="password" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                            <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Confirm</label><input type="password" class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                            <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">New Password</label><input type="password" name="new_password" required class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                            <div class="space-y-2"><label class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Confirm</label><input type="password" name="confirm_password" required class="w-full px-5 py-3.5 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
                         </div>
-                        <button class="btn-primary py-3 px-8">Update Password</button>
+                        <button type="submit" class="btn-primary py-3 px-8">Update Security Protocol</button>
                     </div>
-                </div>
+                </form>
             </div>
 
             <!-- Right -->

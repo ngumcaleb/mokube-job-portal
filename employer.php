@@ -1,7 +1,116 @@
 <?php
+require_once 'includes/config.php';
+require_once 'includes/functions.php';
+
+redirectIfNotLoggedIn();
+redirectIfWrongRole(['employer']);
+
+$userId = $_SESSION['user_id'];
 $view = isset($_GET['view']) ? $_GET['view'] : 'dashboard';
-$allowed_views = ['dashboard', 'post-job', 'applicants', 'settings'];
+$allowed_views = ['dashboard', 'post-job', 'edit-job', 'applicants', 'settings'];
 if (!in_array($view, $allowed_views)) $view = 'dashboard';
+
+// --- DATA LAYER: Fetch Employer Profile ---
+// ... (rest of data layer)
+// (Note: I'll actually just provide the full block to avoid confusion)
+$profileQuery = "SELECT * FROM profiles_employer WHERE user_id = $userId";
+$res = $conn->query($profileQuery);
+if ($res->num_rows === 0) {
+    $conn->query("INSERT INTO profiles_employer (user_id, company_name) SELECT id, name FROM users WHERE id = $userId");
+    $res = $conn->query($profileQuery);
+}
+$employerProfile = $res->fetch_assoc();
+
+// Branding Helpers
+$logo = !empty($employerProfile['company_logo_path']) ? $employerProfile['company_logo_path'] : '';
+$avatarLabel = strtoupper(substr($employerProfile['company_name'], 0, 2));
+
+// --- POST HANDLERS ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+
+    if ($action === 'post_job' || $action === 'update_job') {
+        $title = $conn->real_escape_string($_POST['title']);
+        $type = $conn->real_escape_string($_POST['type']);
+        $cat = $conn->real_escape_string($_POST['category']);
+        $loc = $conn->real_escape_string($_POST['location']);
+        $sal = $conn->real_escape_string($_POST['salary']);
+        $dur = $conn->real_escape_string($_POST['duration']);
+        $dl = $conn->real_escape_string($_POST['deadline']);
+        $desc = $conn->real_escape_string($_POST['description']);
+        $req = $conn->real_escape_string($_POST['requirements']);
+
+        if ($action === 'post_job') {
+            $conn->query("INSERT INTO jobs (employer_id, title, type, category, location, salary_range, duration, deadline, description, requirements, status) 
+                          VALUES ($userId, '$title', '$type', '$cat', '$loc', '$sal', '$dur', '$dl', '$desc', '$req', 'Active')");
+            $jobId = $conn->insert_id;
+            $success = "Opening published successfully!";
+        } else {
+            $jobId = (int)$_POST['job_id'];
+            $conn->query("UPDATE jobs SET title='$title', type='$type', category='$cat', location='$loc', salary_range='$sal', duration='$dur', deadline='$dl', description='$desc', requirements='$req' 
+                          WHERE id=$jobId AND employer_id=$userId");
+            // Clear old skills
+            $conn->query("DELETE FROM job_skills WHERE job_id=$jobId");
+            $success = "Opening updated successfully!";
+        }
+
+        // Skills Sync
+        if (!empty($_POST['skills'])) {
+            foreach ($_POST['skills'] as $skillName) {
+                $skillName = trim($conn->real_escape_string($skillName));
+                $conn->query("INSERT IGNORE INTO skills (name) VALUES ('$skillName')");
+                $skId = $conn->query("SELECT id FROM skills WHERE name = '$skillName'")->fetch_row()[0];
+                $conn->query("INSERT INTO job_skills (job_id, skill_id) VALUES ($jobId, $skId)");
+            }
+        }
+    }
+
+    if ($action === 'delete_job') {
+        $jobId = (int)$_POST['job_id'];
+        $conn->query("DELETE FROM jobs WHERE id=$jobId AND employer_id=$userId");
+        $success = "Opening deleted successfully!";
+    }
+
+    if ($action === 'update_company') {
+        // ... (existing update_company logic)
+        $name = $conn->real_escape_string($_POST['company_name']);
+        $ind = $conn->real_escape_string($_POST['industry']);
+        $loc = $conn->real_escape_string($_POST['location']);
+        $web = $conn->real_escape_string($_POST['website']);
+        $desc = $conn->real_escape_string($_POST['description']);
+
+        $conn->query("UPDATE profiles_employer SET company_name='$name', company_industry='$ind', location='$loc', company_website='$web', company_description='$desc' WHERE user_id=$userId");
+        $success = "Company profile updated!";
+        $employerProfile = $conn->query($profileQuery)->fetch_assoc();
+    }
+    // ... rest of handlers
+
+    if ($action === 'update_logo' && !empty($_FILES['logo']['name'])) {
+        $targetDir = "uploads/logos/";
+        if (!is_dir($targetDir)) mkdir($targetDir, 0777, true);
+
+        $fileExt = pathinfo($_FILES['logo']['name'], PATHINFO_EXTENSION);
+        $fileName = "logo_" . $userId . "_" . time() . "." . $fileExt;
+        $targetPath = $targetDir . $fileName;
+
+        if (move_uploaded_file($_FILES['logo']['tmp_name'], $targetPath)) {
+            // Delete old logo
+            if ($logo && file_exists($logo)) unlink($logo);
+            
+            $conn->query("UPDATE profiles_employer SET company_logo_path='$targetPath' WHERE user_id=$userId");
+            $success = "Logo updated!";
+            $logo = $targetPath;
+        }
+    }
+
+    if ($action === 'update_app_status') {
+        $appId = (int)$_POST['app_id'];
+        $status = $conn->real_escape_string($_POST['status']);
+        $conn->query("UPDATE applications SET status='$status' WHERE id=$appId");
+        $success = "Application status updated!";
+    }
+}
+
 include 'includes/header.php';
 ?>
 <style>
@@ -62,7 +171,7 @@ include 'includes/header.php';
                         <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
                         Public Home
                     </a>
-                    <a href="login.php" class="nav-link text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3 text-sm">
+                    <a href="logout.php" class="nav-link text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3 text-sm">
                         <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
                         Logout
                     </a>
@@ -71,10 +180,14 @@ include 'includes/header.php';
 
             <div class="mt-4 pt-4 border-t border-outline-variant/10">
                 <div class="bg-surface-low rounded-2xl p-4 flex items-center gap-3 border border-outline-variant/30 hover:bg-white cursor-pointer group transition-all">
-                    <div class="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white font-bold text-sm shrink-0">EM</div>
+                    <?php if($logo): ?>
+                    <img src="<?= $logo ?>" class="w-9 h-9 rounded-xl object-cover shrink-0">
+                    <?php else: ?>
+                    <div class="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white font-bold text-sm shrink-0"><?= $avatarLabel ?></div>
+                    <?php endif; ?>
                     <div class="overflow-hidden">
-                        <p class="text-xs font-bold text-primary truncate">Employer Account</p>
-                        <p class="text-[9px] text-on-surface-variant/60 font-medium uppercase tracking-tighter">Hub Manager</p>
+                        <p class="text-xs font-bold text-primary truncate"><?= htmlspecialchars($employerProfile['company_name']) ?></p>
+                        <p class="text-[9px] text-on-surface-variant/60 font-medium uppercase tracking-tighter"><?= htmlspecialchars($employerProfile['company_industry'] ?? 'Hub Manager') ?></p>
                     </div>
                 </div>
             </div>
@@ -84,8 +197,19 @@ include 'includes/header.php';
     <!-- ====== MAIN CONTENT ====== -->
     <main class="main-panel bg-surface">
         <div class="px-6 md:px-10 lg:px-14 xl:px-20 py-10">
+            <?php if (isset($success)): ?>
+            <div class="mb-8 p-4 bg-green-50 border border-green-100 text-green-600 rounded-2xl flex items-center gap-3 animate-in fade-in slide-in-from-top-4 duration-500">
+                <svg class="w-5 h-5 font-bold" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+                <span class="text-xs font-bold uppercase tracking-widest text-green-700"><?= $success ?></span>
+            </div>
+            <?php endif; ?>
 
-        <?php if ($view === 'dashboard'): ?>
+        <?php if ($view === 'dashboard'): 
+            // Fetch Stats
+            $activeJobs = $conn->query("SELECT COUNT(*) FROM jobs WHERE employer_id = $userId AND status = 'Active'")->fetch_row()[0];
+            $totalApps  = $conn->query("SELECT COUNT(*) FROM applications a JOIN jobs j ON a.job_id = j.id WHERE j.employer_id = $userId")->fetch_row()[0];
+            $avgMatch   = $conn->query("SELECT AVG(match_score) FROM applications a JOIN jobs j ON a.job_id = j.id WHERE j.employer_id = $userId")->fetch_row()[0] ?? 0;
+        ?>
         <header class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-12 gap-6">
             <div>
                 <h1 class="text-4xl font-display font-extrabold text-primary mb-2 tracking-tight">Employer Hub</h1>
@@ -98,20 +222,26 @@ include 'includes/header.php';
         </header>
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
-            <?php
-            $stats = [
-                ['v'=>'12',      'l'=>'Active Posts',     'sub'=>'+2 this week',  'col'=>'primary'],
-                ['v'=>'482',     'l'=>'Total Applicants', 'sub'=>'14 new today',  'col'=>'accent'],
-                ['v'=>'94%',     'l'=>'Match Rate',       'sub'=>'Avg. AI score', 'col'=>'primary'],
-                ['v'=>'FCFA 0',  'l'=>'Spend This Month', 'sub'=>'Free plan',     'col'=>'accent'],
-            ];
-            foreach ($stats as $s): ?>
             <div class="card p-6 group hover:-translate-y-1 transition-all">
-                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mb-4"><?= $s['l'] ?></p>
-                <p class="text-4xl font-display font-extrabold text-primary leading-none mb-2"><?= $s['v'] ?></p>
-                <p class="text-xs font-bold text-<?= $s['col'] ?>/60"><?= $s['sub'] ?></p>
+                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mb-4">Active Posts</p>
+                <p class="text-4xl font-display font-extrabold text-primary leading-none mb-2"><?= $activeJobs ?></p>
+                <p class="text-xs font-bold text-primary/60">Live listings</p>
             </div>
-            <?php endforeach; ?>
+            <div class="card p-6 group hover:-translate-y-1 transition-all">
+                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mb-4">Total Applicants</p>
+                <p class="text-4xl font-display font-extrabold text-primary leading-none mb-2"><?= $totalApps ?></p>
+                <p class="text-xs font-bold text-accent/60">Across all roles</p>
+            </div>
+            <div class="card p-6 group hover:-translate-y-1 transition-all">
+                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mb-4">Match Rate</p>
+                <p class="text-4xl font-display font-extrabold text-primary leading-none mb-2"><?= round($avgMatch) ?>%</p>
+                <p class="text-xs font-bold text-primary/60">Avg. AI score</p>
+            </div>
+            <div class="card p-6 group hover:-translate-y-1 transition-all">
+                <p class="text-[9px] font-bold text-on-surface-variant/40 uppercase tracking-[0.2em] mb-4">Account Status</p>
+                <p class="text-4xl font-display font-extrabold text-primary leading-none mb-2">Free</p>
+                <p class="text-xs font-bold text-accent/60">Standard access</p>
+            </div>
         </div>
 
         <div>
@@ -121,32 +251,48 @@ include 'includes/header.php';
             </div>
             <div class="space-y-5">
                 <?php
-                $jobs = [
-                    ['title'=>'Senior Frontend Architect', 'type'=>'Full-time',   'loc'=>'Douala',  'apps'=>124, 'status'=>'active'],
-                    ['title'=>'Software Internship',       'type'=>'Internship',  'loc'=>'Yaoundé', 'apps'=>56,  'status'=>'active'],
-                    ['title'=>'Technical Consultant',      'type'=>'Contract',    'loc'=>'Remote',  'apps'=>312, 'status'=>'closed'],
-                ];
-                foreach ($jobs as $job): ?>
+                $sq = $conn->query("SELECT * FROM jobs WHERE employer_id = $userId ORDER BY created_at DESC LIMIT 5");
+                while ($job = $sq->fetch_assoc()):
+                    $appCount = $conn->query("SELECT COUNT(*) FROM applications WHERE job_id = {$job['id']}")->fetch_row()[0];
+                ?>
                 <div class="card p-6 flex flex-col sm:flex-row items-start sm:items-center gap-6 group hover:border-primary/20 bg-white transition-all hover:shadow-lg hover:-translate-y-0.5">
                     <div class="w-12 h-12 rounded-xl bg-primary/5 flex items-center justify-center text-primary font-bold text-sm shrink-0 group-hover:bg-primary group-hover:text-white transition-all"><?= strtoupper(substr($job['title'],0,2)) ?></div>
                     <div class="flex-1 min-w-0">
                         <div class="flex flex-wrap items-center gap-2 mb-1">
-                            <h3 class="font-display font-extrabold text-primary truncate"><?= $job['title'] ?></h3>
+                            <h3 class="font-display font-extrabold text-primary truncate"><?= htmlspecialchars($job['title']) ?></h3>
                             <span class="text-[9px] font-bold uppercase tracking-widest px-2 py-0.5 rounded <?= $job['type']==='Internship' ? 'bg-accent/10 text-accent' : 'bg-primary/5 text-primary' ?>"><?= $job['type'] ?></span>
                         </div>
-                        <p class="text-[10px] font-bold text-on-surface-variant/40 uppercase tracking-widest"><?= $job['loc'] ?></p>
+                        <p class="text-[10px] font-bold text-on-surface-variant/40 uppercase tracking-widest"><?= htmlspecialchars($job['location']) ?></p>
                     </div>
                     <div class="text-center shrink-0">
-                        <p class="text-2xl font-extrabold text-primary leading-none"><?= $job['apps'] ?></p>
+                        <p class="text-2xl font-extrabold text-primary leading-none"><?= $appCount ?></p>
                         <p class="text-[9px] text-on-surface-variant/40 uppercase tracking-widest">Applicants</p>
                     </div>
-                    <?php if ($job['status']==='active'): ?>
-                    <a href="employer.php?view=applicants" class="btn-secondary text-xs py-2 px-5 shrink-0">View Pool</a>
+                    <div class="flex gap-2">
+                        <a href="employer.php?view=edit-job&job_id=<?= $job['id'] ?>" class="p-2 rounded-lg bg-surface-low text-primary/40 hover:text-primary transition-all" title="Edit">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
+                        </a>
+                        <form method="POST" onsubmit="return confirm('Archive this posting permanently?');" class="inline">
+                            <input type="hidden" name="action" value="delete_job">
+                            <input type="hidden" name="job_id" value="<?= $job['id'] ?>">
+                            <button type="submit" class="p-2 rounded-lg bg-surface-low text-red-300 hover:text-red-500 transition-all" title="Delete">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                            </button>
+                        </form>
+                    </div>
+                    <?php if ($job['status']==='Active'): ?>
+                    <a href="employer.php?view=applicants&job_id=<?= $job['id'] ?>" class="btn-secondary text-[10px] font-bold py-2 px-5 shrink-0">Pool</a>
                     <?php else: ?>
-                    <span class="text-[10px] font-bold text-on-surface-variant/30 uppercase tracking-widest border border-outline-variant/20 px-5 py-2 rounded-xl">Closed</span>
+                    <span class="text-[10px] font-bold text-on-surface-variant/30 uppercase tracking-widest border border-outline-variant/20 px-5 py-2 rounded-xl"><?= $job['status'] ?></span>
                     <?php endif; ?>
                 </div>
-                <?php endforeach; ?>
+                <?php endwhile; ?>
+                <?php if ($sq->num_rows === 0): ?>
+                    <div class="text-center py-12 card bg-surface-low/30 border-dashed">
+                        <p class="text-sm font-medium text-on-surface-variant/40 mb-4">No job postings found yet.</p>
+                        <a href="employer.php?view=post-job" class="btn-primary inline-flex py-3 px-8 text-xs">Create your first post</a>
+                    </div>
+                <?php endif; ?>
             </div>
         </div>
 
@@ -159,33 +305,55 @@ include 'includes/header.php';
             <p class="text-on-surface-variant font-medium">Define your requirements. Our AI will intelligently match compatible candidates.</p>
         </header>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-10">
+        <form method="POST" action="employer.php?view=post-job" class="grid grid-cols-1 lg:grid-cols-3 gap-10">
+            <input type="hidden" name="action" value="post_job">
+            <input type="hidden" name="type" id="job-type-input" value="Full-time">
+            
             <div class="lg:col-span-2 space-y-8">
                 <div class="card p-8 border border-outline-variant/10">
                     <div class="flex items-center gap-3 mb-7">
                         <div class="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center font-bold text-xs">01</div>
                         <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest">Core Details</h2>
                     </div>
-                    <!-- Posting Type Toggle -->
                     <div class="mb-8">
                         <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 mb-3 block">Opening Type</label>
                         <div class="flex gap-3">
-                            <button onclick="setType('job')" id="btn-job" class="flex-1 py-3 rounded-xl border-2 border-primary bg-primary/5 text-primary font-bold text-sm transition-all">💼 Full-time Job</button>
-                            <button onclick="setType('internship')" id="btn-internship" class="flex-1 py-3 rounded-xl border-2 border-outline-variant/30 text-on-surface-variant/60 font-bold text-sm transition-all hover:border-accent hover:text-accent">🎓 Internship</button>
-                            <button onclick="setType('contract')" id="btn-contract" class="flex-1 py-3 rounded-xl border-2 border-outline-variant/30 text-on-surface-variant/60 font-bold text-sm transition-all hover:border-primary/40 hover:text-primary">📋 Contract</button>
+                            <button type="button" onclick="setType('Full-time', 'job')" id="btn-job" class="flex-1 py-3 rounded-xl border-2 border-primary bg-primary/5 text-primary font-bold text-sm transition-all">💼 Full-time Job</button>
+                            <button type="button" onclick="setType('Internship', 'internship')" id="btn-internship" class="flex-1 py-3 rounded-xl border-2 border-outline-variant/30 text-on-surface-variant/60 font-bold text-sm transition-all hover:border-accent hover:text-accent">🎓 Internship</button>
+                            <button type="button" onclick="setType('Contract', 'contract')" id="btn-contract" class="flex-1 py-3 rounded-xl border-2 border-outline-variant/30 text-on-surface-variant/60 font-bold text-sm transition-all hover:border-primary/40 hover:text-primary">📋 Contract</button>
                         </div>
                     </div>
                     <div class="grid md:grid-cols-2 gap-6">
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Job / Role Title</label><input type="text" placeholder="e.g. Senior Software Architect" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Category</label>
-                            <select class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium appearance-none">
-                                <option>Software & Engineering</option><option>Marketing & Creative</option><option>Finance & Banking</option><option>Human Resources</option><option>Data Science & AI</option>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Job / Role Title</label>
+                            <input type="text" name="title" required placeholder="e.g. Senior Software Architect" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Category</label>
+                            <select name="category" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium appearance-none">
+                                <option>Software & Engineering</option>
+                                <option>Marketing & Creative</option>
+                                <option>Finance & Banking</option>
+                                <option>Human Resources</option>
+                                <option>Data Science & AI</option>
                             </select>
                         </div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Location</label><input type="text" placeholder="Douala, Cameroon" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Salary / Stipend</label><input type="text" placeholder="FCFA 500k – 800k / month" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Duration (Internships)</label><input type="text" placeholder="e.g. 3 months, 6 months" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Deadline</label><input type="date" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium"></div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Location</label>
+                            <input type="text" name="location" placeholder="Douala, Cameroon" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Salary / Stipend</label>
+                            <input type="text" name="salary" placeholder="FCFA 500k – 800k / month" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Duration (Internships)</label>
+                            <input type="text" name="duration" placeholder="e.g. 3 months, 6 months" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Deadline</label>
+                            <input type="date" name="deadline" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium">
+                        </div>
                     </div>
                 </div>
 
@@ -195,28 +363,29 @@ include 'includes/header.php';
                         <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest">Description & Requirements</h2>
                     </div>
                     <div class="space-y-6">
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Role Description</label><textarea rows="5" placeholder="Describe the role, mission, and impact..." class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none"></textarea></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Key Requirements</label><textarea rows="4" placeholder="5+ years experience in React... strong communication..." class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none"></textarea></div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Role Description</label>
+                            <textarea name="description" rows="5" placeholder="Describe the role, mission, and impact..." class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none"></textarea>
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Key Requirements</label>
+                            <textarea name="requirements" rows="4" placeholder="5+ years experience in React... strong communication..." class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none"></textarea>
+                        </div>
                         <div class="space-y-3">
                             <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Required Skills <span class="text-accent">(used for AI matching)</span></label>
                             <div class="flex flex-wrap gap-2 p-4 bg-surface-low rounded-xl border border-outline-variant/30 min-h-[60px]" id="skill-tags">
-                                <?php foreach (['JavaScript', 'React', 'Node.js', 'PostgreSQL'] as $sk): ?>
-                                <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-[10px] font-bold uppercase text-primary tracking-widest group cursor-pointer hover:border-red-200" onclick="this.remove()">
-                                    <?= $sk ?> <span class="text-on-surface-variant/30 group-hover:text-red-400 transition-colors">×</span>
-                                </span>
-                                <?php endforeach; ?>
                             </div>
                             <div class="flex gap-2">
                                 <input type="text" id="skill-input" placeholder="Add a required skill..." class="flex-1 px-4 py-3 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-sm">
-                                <button onclick="addSkill()" class="btn-secondary py-3 px-5 text-sm">Add</button>
+                                <button type="button" onclick="addSkill()" class="btn-secondary py-3 px-5 text-sm">Add</button>
                             </div>
                         </div>
                     </div>
                 </div>
 
                 <div class="flex justify-end gap-4">
-                    <button class="btn-secondary px-10 py-4">Save Draft</button>
-                    <button class="btn-primary px-14 py-4 text-base">Publish Opening</button>
+                    <button type="button" class="btn-secondary px-10 py-4 opacity-50 cursor-not-allowed">Save Draft</button>
+                    <button type="submit" class="btn-primary px-14 py-4 text-base">Publish Opening</button>
                 </div>
             </div>
 
@@ -228,45 +397,164 @@ include 'includes/header.php';
                     </div>
                     <p class="text-sm text-on-surface-variant font-medium leading-relaxed mb-6">Once you add required skills, our system automatically calculates compatibility scores between candidates' profiles and this posting — surfacing the best matches first.</p>
                     <div class="space-y-3">
-                        <div class="flex justify-between text-xs font-bold text-primary/60"><span>React, TypeScript</span><span class="text-green-600">94% avg match</span></div>
-                        <div class="h-1.5 bg-surface-low rounded-full"><div class="h-full bg-green-500 rounded-full" style="width:94%"></div></div>
-                        <div class="flex justify-between text-xs font-bold text-primary/60"><span>AWS, DevOps</span><span class="text-accent">68% avg match</span></div>
-                        <div class="h-1.5 bg-surface-low rounded-full"><div class="h-full bg-accent rounded-full" style="width:68%"></div></div>
+                        <div class="flex justify-between text-xs font-bold text-primary/60"><span>Tech Skills Alignment</span><span class="text-green-600">Primary Weight</span></div>
+                        <div class="h-1.5 bg-surface-low rounded-full"><div class="h-full bg-green-500 rounded-full" style="width:100%"></div></div>
+                        <div class="flex justify-between text-xs font-bold text-primary/60"><span>Soft Skills & Bio</span><span class="text-accent">Boost Weight</span></div>
+                        <div class="h-1.5 bg-surface-low rounded-full"><div class="h-full bg-accent rounded-full" style="width:25%"></div></div>
+                    </div>
+                </div>
+            </aside>
+        </form>
+
+        </script>
+
+        <?php elseif ($view === 'edit-job'): 
+            $jobId = isset($_GET['job_id']) ? (int)$_GET['job_id'] : 0;
+            $jobQuery = $conn->query("SELECT * FROM jobs WHERE id=$jobId AND employer_id=$userId");
+            if ($jobQuery->num_rows === 0) {
+                echo "<script>window.location='employer.php';</script>";
+                exit;
+            }
+            $job = $jobQuery->fetch_assoc();
+            
+            // Skills for pre-filling
+            $currentSkills = [];
+            $skRes = $conn->query("SELECT s.name FROM job_skills js JOIN skills s ON js.skill_id = s.id WHERE js.job_id = $jobId");
+            while($s = $skRes->fetch_assoc()) $currentSkills[] = $s['name'];
+        ?>
+        <header class="mb-10">
+            <nav class="text-xs font-bold text-on-surface-variant/40 uppercase tracking-widest mb-4">
+                <a href="employer.php" class="hover:text-primary">Dashboard</a> <span class="mx-2">›</span> <span class="text-primary">Edit Opening</span>
+            </nav>
+            <h1 class="text-4xl font-display font-extrabold text-primary mb-2">Refine Opening</h1>
+            <p class="text-on-surface-variant font-medium">Update requirements or listing details for your active requisition.</p>
+        </header>
+
+        <form method="POST" action="employer.php?view=dashboard" class="grid grid-cols-1 lg:grid-cols-3 gap-10">
+            <input type="hidden" name="action" value="update_job">
+            <input type="hidden" name="job_id" value="<?= $jobId ?>">
+            <input type="hidden" name="type" id="job-type-input" value="<?= $job['type'] ?>">
+            
+            <div class="lg:col-span-2 space-y-8">
+                <div class="card p-8 border border-outline-variant/10">
+                    <div class="flex items-center gap-3 mb-7">
+                        <div class="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center font-bold text-xs">01</div>
+                        <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest">Core Details</h2>
+                    </div>
+                    <div class="mb-8">
+                        <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 mb-3 block">Opening Type</label>
+                        <div class="flex gap-3">
+                            <?php $types = ['Full-time'=>'job', 'Internship'=>'internship', 'Contract'=>'contract']; 
+                            foreach($types as $label => $id): $isAct = ($job['type'] === $label); ?>
+                            <button type="button" onclick="setType('<?= $label ?>', '<?= $id ?>')" id="btn-<?= $id ?>" class="flex-1 py-3 rounded-xl border-2 transition-all font-bold text-sm <?= $isAct ? 'border-primary bg-primary/5 text-primary' : 'border-outline-variant/30 text-on-surface-variant/60 hover:border-accent hover:text-accent' ?>">
+                                <?= $label === 'Full-time' ? '💼' : ($label === 'Internship' ? '🎓' : '📋') ?> <?= $label ?>
+                            </button>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                    <div class="grid md:grid-cols-2 gap-6">
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Job / Role Title</label>
+                            <input type="text" name="title" required value="<?= htmlspecialchars($job['title']) ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-primary">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Category</label>
+                            <select name="category" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium appearance-none text-primary">
+                                <?php $cats = ['Software & Engineering', 'Marketing & Creative', 'Finance & Banking', 'Human Resources', 'Data Science & AI']; 
+                                foreach($cats as $c): ?>
+                                <option <?= ($job['category'] === $c) ? 'selected' : '' ?>><?= $c ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Location</label>
+                            <input type="text" name="location" value="<?= htmlspecialchars($job['location']) ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-primary">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Salary / Stipend</label>
+                            <input type="text" name="salary" value="<?= htmlspecialchars($job['salary_range']) ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-primary">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Duration</label>
+                            <input type="text" name="duration" value="<?= htmlspecialchars($job['duration']) ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-primary">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Deadline</label>
+                            <input type="date" name="deadline" value="<?= $job['deadline'] ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-primary">
+                        </div>
                     </div>
                 </div>
 
                 <div class="card p-8 border border-outline-variant/10">
-                    <h3 class="font-bold text-primary mb-4">Premium Boost</h3>
-                    <p class="text-xs text-on-surface-variant/60 font-medium leading-relaxed mb-6">Feature your listing at the top for 30 days. Reach 10× more verified talent.</p>
-                    <div class="flex items-center justify-between mb-4">
-                        <span class="text-2xl font-display font-extrabold text-primary">FCFA 25k</span>
-                        <div class="w-14 h-7 bg-outline-variant/20 rounded-full relative cursor-pointer group"><div class="absolute left-1 top-1 w-5 h-5 bg-white rounded-full shadow-md group-hover:translate-x-7 transition-all"></div></div>
+                    <div class="flex items-center gap-3 mb-7">
+                        <div class="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center font-bold text-xs">02</div>
+                        <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest">Description & Requirements</h2>
+                    </div>
+                    <div class="space-y-6">
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Role Description</label>
+                            <textarea name="description" rows="5" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none text-primary"><?= htmlspecialchars($job['description']) ?></textarea>
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Key Requirements</label>
+                            <textarea name="requirements" rows="4" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium resize-none text-primary"><?= htmlspecialchars($job['requirements']) ?></textarea>
+                        </div>
+                        <div class="space-y-3">
+                            <label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1">Required Skills <span class="text-accent">(used for AI matching)</span></label>
+                            <div class="flex flex-wrap gap-2 p-4 bg-surface-low rounded-xl border border-outline-variant/30 min-h-[60px]" id="skill-tags">
+                                <?php foreach($currentSkills as $cs): ?>
+                                <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-[10px] font-bold uppercase text-primary tracking-widest group cursor-pointer hover:border-red-200" onclick="this.remove()">
+                                    <?= htmlspecialchars($cs) ?> 
+                                    <input type="hidden" name="skills[]" value="<?= htmlspecialchars($cs) ?>"> 
+                                    <span class="text-on-surface-variant/30 group-hover:text-red-400 transition-colors">×</span>
+                                </span>
+                                <?php endforeach; ?>
+                            </div>
+                            <div class="flex gap-2">
+                                <input type="text" id="skill-input" placeholder="Add a required skill..." class="flex-1 px-4 py-3 rounded-xl bg-surface-low border border-outline-variant/30 focus:border-primary transition-all outline-none font-medium text-sm">
+                                <button type="button" onclick="addSkill()" class="btn-secondary py-3 px-5 text-sm">Add</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
+
+                <div class="flex justify-end gap-4">
+                    <a href="employer.php" class="btn-secondary px-10 py-4 flex items-center justify-center">Cancel</a>
+                    <button type="submit" class="btn-primary px-14 py-4 text-base">Update Requisition</button>
+                </div>
+            </div>
+
+            <aside class="space-y-6">
+                <!-- AI Engine info etc. remains same -->
+                <div class="card p-8 border border-primary/20 bg-gradient-to-br from-primary/5 to-accent/5">
+                    <div class="flex items-center gap-2 mb-4">
+                        <span class="text-2xl">🤖</span>
+                        <h3 class="font-display font-bold text-primary text-lg">AI Sync Active</h3>
+                    </div>
+                    <p class="text-sm text-on-surface-variant font-medium leading-relaxed">Updating skills will instantly recalculate match scores for all current applicants in the pool.</p>
+                </div>
             </aside>
-        </div>
+        </form>
 
-        <script>
-        function setType(t) {
-            ['job','internship','contract'].forEach(x => {
-                document.getElementById('btn-'+x).className = 'flex-1 py-3 rounded-xl border-2 border-outline-variant/30 text-on-surface-variant/60 font-bold text-sm transition-all hover:border-primary/40 hover:text-primary';
-            });
-            document.getElementById('btn-'+t).className = 'flex-1 py-3 rounded-xl border-2 border-primary bg-primary/5 text-primary font-bold text-sm transition-all';
-        }
-        function addSkill() {
-            const input = document.getElementById('skill-input');
-            const val = input.value.trim();
-            if (!val) return;
-            const tag = document.createElement('span');
-            tag.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-[10px] font-bold uppercase text-primary tracking-widest group cursor-pointer hover:border-red-200';
-            tag.innerHTML = val + ' <span class="text-on-surface-variant/30 group-hover:text-red-400 transition-colors" onclick="this.parentElement.remove()">×</span>';
-            document.getElementById('skill-tags').appendChild(tag);
-            input.value = '';
-        }
-        document.getElementById('skill-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addSkill(); }});
-        </script>
+        <!-- JS will be injected at bottom to be shared across views -->
 
-        <?php elseif ($view === 'applicants'): ?>
+        <?php elseif ($view === 'applicants'): 
+            $filterJobId = isset($_GET['job_id']) ? (int)$_GET['job_id'] : 0;
+            
+            // Build Query
+            $sql = "SELECT a.*, u.name, pc.professional_summary, pc.avatar_path, j.title as job_title 
+                    FROM applications a 
+                    JOIN users u ON a.seeker_id = u.id 
+                    JOIN profiles_candidate pc ON u.id = pc.user_id 
+                    JOIN jobs j ON a.job_id = j.id 
+                    WHERE j.employer_id = $userId";
+            
+            if ($filterJobId > 0) $sql .= " AND a.job_id = $filterJobId";
+            $sql .= " ORDER BY a.match_score DESC";
+            
+            $appsSq = $conn->query($sql);
+            $count = $appsSq->num_rows;
+        ?>
         <header class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-10 gap-4">
             <div>
                 <nav class="text-xs font-bold text-on-surface-variant/40 uppercase tracking-widest mb-3">
@@ -276,70 +564,94 @@ include 'includes/header.php';
                 <p class="text-on-surface-variant font-medium">AI-ranked candidates based on skill compatibility.</p>
             </div>
             <div class="bg-primary/5 px-6 py-3 rounded-2xl flex items-center gap-3 border border-primary/10">
-                <span class="text-2xl font-display font-extrabold text-primary">24</span>
+                <span class="text-2xl font-display font-extrabold text-primary"><?= $count ?></span>
                 <span class="text-xs font-bold text-primary/60 uppercase tracking-widest">Candidates</span>
             </div>
         </header>
 
         <div class="flex gap-3 mb-8 flex-wrap">
-            <?php foreach (['All', 'Top Matches', 'Interviewing', 'Pending', 'Rejected'] as $i => $t): ?>
-            <button class="px-5 py-2 rounded-xl text-sm font-bold transition-all <?= $i===0 ? 'bg-primary text-white' : 'bg-white text-primary border border-outline-variant/30 hover:border-primary' ?>"><?= $t ?></button>
-            <?php endforeach; ?>
+            <a href="employer.php?view=applicants" class="px-5 py-2 rounded-xl text-sm font-bold transition-all <?= !$filterJobId ? 'bg-primary text-white' : 'bg-white text-primary border border-outline-variant/30' ?>">All Postings</a>
+            <?php 
+            $jobsList = $conn->query("SELECT id, title FROM jobs WHERE employer_id = $userId AND status = 'Active'");
+            while($jl = $jobsList->fetch_assoc()): ?>
+            <a href="employer.php?view=applicants&job_id=<?= $jl['id'] ?>" class="px-5 py-2 rounded-xl text-sm font-bold transition-all <?= $filterJobId == $jl['id'] ? 'bg-primary text-white' : 'bg-white text-primary border border-outline-variant/30' ?>"><?= htmlspecialchars($jl['title']) ?></a>
+            <?php endwhile; ?>
         </div>
 
         <div class="space-y-5">
-            <?php
-            $applicants = [
-                ['name'=>'Sarah Ngo',        'score'=>98, 'title'=>'Senior UX & React specialist, 8+ yrs Fintech.', 'tags'=>['React','Figma','Data Analysis'], 'status'=>'online',   'match'=>'Top Match'],
-                ['name'=>'Jean-Paul Kamga',  'score'=>82, 'title'=>'Lead Designer, Silicon Mountain. Systems thinker.', 'tags'=>['Strategy','Leadership','Figma'], 'status'=>'busy', 'match'=>'Good Fit'],
-                ['name'=>'Amina Bello',      'score'=>61, 'title'=>'UX Researcher via Psychology. Qualitative expert.', 'tags'=>['User Research','Usability'], 'status'=>'offline', 'match'=>'Partial'],
-            ];
-            foreach ($applicants as $app):
-                $sc = $app['score'] >= 80 ? ['bg-green-100 text-green-700', 'bg-green-500'] : ($app['score'] >= 60 ? ['bg-accent/10 text-accent', 'bg-accent'] : ['bg-surface-low text-on-surface-variant/40', 'bg-outline-variant']);
+            <?php while ($app = $appsSq->fetch_assoc()): 
+                $sc = $app['match_score'] >= 80 ? ['bg-green-100 text-green-700', 'Top Match'] : ($app['match_score'] >= 60 ? ['bg-accent/10 text-accent', 'Good Fit'] : ['bg-surface-low text-on-surface-variant/40', 'Partial Match']);
+                $avatarPath = !empty($app['avatar_path']) ? $app['avatar_path'] : '';
             ?>
             <div class="card p-6 flex flex-col lg:flex-row items-center gap-6 group transition-all hover:shadow-xl hover:-translate-y-0.5 bg-white">
                 <div class="relative shrink-0">
+                    <?php if($avatarPath): ?>
+                    <img src="<?= $avatarPath ?>" class="w-16 h-16 rounded-2xl object-cover">
+                    <?php else: ?>
                     <div class="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center text-primary font-bold text-xl"><?= strtoupper(substr($app['name'],0,1)) ?></div>
-                    <span class="absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white <?= $app['status']==='online' ? 'bg-green-500' : ($app['status']==='busy' ? 'bg-blue-400' : 'bg-gray-300') ?>"></span>
+                    <?php endif; ?>
+                    <span class="absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white bg-green-500"></span>
                 </div>
                 <!-- AI Match Score -->
                 <div class="flex flex-col items-center justify-center w-24 shrink-0">
                     <div class="relative w-16 h-16">
                         <svg class="w-full h-full -rotate-90" viewBox="0 0 36 36">
                             <circle cx="18" cy="18" r="15.9" fill="none" stroke="#f4f3f8" stroke-width="3"/>
-                            <circle cx="18" cy="18" r="15.9" fill="none" stroke="<?= $app['score']>=80?'#22c55e':($app['score']>=60?'#FF8C00':'#c3c6d1') ?>" stroke-width="3" stroke-dasharray="<?= $app['score'] ?>,100" stroke-linecap="round"/>
+                            <circle cx="18" cy="18" r="15.9" fill="none" stroke="<?= $app['match_score']>=80?'#22c55e':($app['match_score']>=60?'#FF8C00':'#c3c6d1') ?>" stroke-width="3" stroke-dasharray="<?= $app['match_score'] ?>,100" stroke-linecap="round"/>
                         </svg>
-                        <span class="absolute inset-0 flex items-center justify-center text-sm font-black text-primary"><?= $app['score'] ?>%</span>
+                        <span class="absolute inset-0 flex items-center justify-center text-sm font-black text-primary"><?= $app['match_score'] ?>%</span>
                     </div>
                     <span class="text-[9px] font-bold uppercase tracking-widest text-on-surface-variant/40 mt-1">Match</span>
                 </div>
                 <div class="flex-1 text-center lg:text-left">
                     <div class="flex flex-wrap items-center gap-2 mb-1 justify-center lg:justify-start">
-                        <h2 class="text-xl font-display font-extrabold text-primary"><?= $app['name'] ?></h2>
-                        <span class="px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-widest <?= $sc[0] ?>"><?= $app['match'] ?></span>
+                        <h2 class="text-xl font-display font-extrabold text-primary"><?= htmlspecialchars($app['name']) ?></h2>
+                        <span class="px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-widest <?= $sc[0] ?>"><?= $sc[1] ?></span>
                     </div>
-                    <p class="text-sm text-on-surface-variant font-medium mb-3"><?= $app['title'] ?></p>
+                    <p class="text-xs text-primary/60 font-bold uppercase tracking-widest mb-1">Applied for: <?= htmlspecialchars($app['job_title']) ?></p>
+                    <p class="text-sm text-on-surface-variant font-medium mb-3 line-clamp-2"><?= htmlspecialchars($app['professional_summary'] ?? 'No summary provided.') ?></p>
                     <div class="flex flex-wrap gap-1.5 justify-center lg:justify-start">
-                        <?php foreach ($app['tags'] as $tag): ?>
-                        <span class="px-3 py-1 rounded-lg bg-surface-low text-[9px] font-bold uppercase tracking-widest text-on-surface-variant/60 border border-outline-variant/10"><?= $tag ?></span>
-                        <?php endforeach; ?>
+                        <?php 
+                        // Fetch some seeker skills for preview
+                        $skSq = $conn->query("SELECT s.name FROM user_skills us JOIN skills s ON us.skill_id = s.id WHERE us.user_id = {$app['seeker_id']} LIMIT 3");
+                        while($sk = $skSq->fetch_assoc()): ?>
+                        <span class="px-3 py-1 rounded-lg bg-surface-low text-[9px] font-bold uppercase tracking-widest text-on-surface-variant/60 border border-outline-variant/10"><?= htmlspecialchars($sk['name']) ?></span>
+                        <?php endwhile; ?>
                     </div>
                 </div>
-                <div class="flex items-center gap-3 shrink-0">
-                    <button class="p-3 rounded-xl bg-surface-low hover:bg-white text-primary text-sm font-bold flex items-center gap-2 transition-all">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                        CV
-                    </button>
-                    <button class="p-3 rounded-xl bg-red-50 text-red-400 hover:bg-red-500 hover:text-white transition-all">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
-                    </button>
-                    <button class="btn-primary flex items-center gap-2 py-3 px-5 text-sm">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-                        Accept
-                    </button>
+                <div class="flex flex-col lg:flex-row items-center gap-3 shrink-0">
+                    <?php if(!empty($app['submitted_cv_path'])): ?>
+                    <a href="<?= $app['submitted_cv_path'] ?>" target="_blank" class="p-3 rounded-xl bg-primary/5 text-primary hover:bg-primary hover:text-white transition-all border border-primary/10" title="View CV">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                        <span class="lg:hidden ml-2 text-[10px] font-bold uppercase">View CV</span>
+                    </a>
+                    <?php endif; ?>
+                    
+                    <form method="POST" action="employer.php?view=applicants" class="flex items-center gap-3">
+                        <input type="hidden" name="action" value="update_app_status">
+                        <input type="hidden" name="app_id" value="<?= $app['id'] ?>">
+                        <div class="flex gap-2">
+                            <button name="status" value="Rejected" class="p-3 rounded-xl bg-red-50 text-red-400 hover:bg-red-500 hover:text-white transition-all border border-red-100" title="Reject">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                            </button>
+                            <?php if($app['status'] !== 'Interviewing'): ?>
+                            <button name="status" value="Interviewing" class="btn-primary flex items-center gap-2 py-3 px-5 text-sm whitespace-nowrap">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+                                Shortlist
+                            </button>
+                            <?php else: ?>
+                            <span class="px-5 py-3 rounded-xl bg-green-50 text-green-600 text-xs font-bold uppercase tracking-widest border border-green-100 italic">Shortlisted</span>
+                            <?php endif; ?>
+                        </div>
+                    </form>
                 </div>
             </div>
-            <?php endforeach; ?>
+            <?php endwhile; ?>
+            <?php if ($appsSq->num_rows === 0): ?>
+                <div class="text-center py-20 card border-dashed">
+                    <p class="text-on-surface-variant/40 font-bold uppercase tracking-widest">No applications found</p>
+                </div>
+            <?php endif; ?>
         </div>
 
         <?php elseif ($view === 'settings'): ?>
@@ -349,52 +661,106 @@ include 'includes/header.php';
         </header>
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-10">
             <div class="lg:col-span-2 space-y-8">
-                <div class="card p-8 border border-outline-variant/10">
+                <form method="POST" action="employer.php?view=settings" class="card p-8 border border-outline-variant/10">
+                    <input type="hidden" name="action" value="update_company">
                     <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest mb-7">Company Info</h2>
                     <div class="grid md:grid-cols-2 gap-6">
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Company Name</label><input type="text" value="Mokube Tech" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Industry</label><select class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary appearance-none"><option>Software Development</option><option>Creative Agency</option><option>Finance Hub</option></select></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Location</label><input type="text" value="Douala, Littoral" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Website</label><input type="url" value="https://mokube.cm" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                        <div class="md:col-span-2 space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Company Description</label><textarea rows="5" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary resize-none">We build digital solutions for Cameroon's growing tech ecosystem.</textarea></div>
+                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Company Name</label><input type="text" name="company_name" value="<?= htmlspecialchars($employerProfile['company_name']) ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Industry</label>
+                            <select name="industry" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary appearance-none">
+                                <?php $inds = ['Software Development', 'Creative Agency', 'Finance Hub', 'Construction', 'Healthcare', 'Education']; 
+                                foreach($inds as $in): ?>
+                                <option <?= ($employerProfile['company_industry'] === $in) ? 'selected' : '' ?>><?= $in ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Location</label><input type="text" name="location" value="<?= htmlspecialchars($employerProfile['location'] ?? 'Douala, Cameroon') ?>" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                        <div class="space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Website</label><input type="url" name="website" value="<?= htmlspecialchars($employerProfile['company_website'] ?? '') ?>" placeholder="https://..." class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                        <div class="md:col-span-2 space-y-2"><label class="text-[10px] font-bold text-primary uppercase tracking-[0.2em] ml-1 opacity-60">Company Description</label><textarea name="description" rows="5" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary resize-none"><?= htmlspecialchars($employerProfile['company_description'] ?? '') ?></textarea></div>
                     </div>
-                </div>
+                    <div class="mt-8 flex justify-end">
+                        <button type="submit" class="btn-primary py-3 px-8">Save Company Info</button>
+                    </div>
+                </form>
+
                 <div class="card p-8 border border-outline-variant/10">
                     <h2 class="text-lg font-display font-bold text-primary uppercase tracking-widest mb-7">Security</h2>
-                    <div class="space-y-5">
-                        <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Current Password</label><input type="password" value="••••••••" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                    <div class="space-y-5 opacity-50 cursor-not-allowed">
+                        <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Current Password</label><input type="password" disabled value="••••••••" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
                         <div class="grid md:grid-cols-2 gap-5">
-                            <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">New Password</label><input type="password" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
-                            <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Confirm</label><input type="password" class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                            <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">New Password</label><input type="password" disabled class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
+                            <div class="space-y-2"><label class="text-[10px] font-bold text-on-surface-variant uppercase tracking-[0.2em] ml-1 opacity-60">Confirm</label><input type="password" disabled class="w-full px-5 py-4 rounded-xl bg-surface-low border border-outline-variant/20 focus:border-primary transition-all outline-none font-medium text-primary"></div>
                         </div>
-                        <button class="btn-primary py-3 px-8">Update Password</button>
+                        <button disabled class="btn-primary py-3 px-8 opacity-50">Update Password</button>
                     </div>
                 </div>
             </div>
             <aside class="space-y-6">
-                <div class="card p-8 border border-outline-variant/10 text-center">
+                <form method="POST" action="employer.php?view=settings" enctype="multipart/form-data" class="card p-8 border border-outline-variant/10 text-center">
+                    <input type="hidden" name="action" value="update_logo">
                     <h3 class="text-[9px] font-bold text-on-surface-variant uppercase tracking-[0.2em] mb-8 opacity-40">Company Logo</h3>
                     <div class="relative inline-block group mb-6">
-                        <div class="w-28 h-28 rounded-3xl bg-primary flex items-center justify-center shadow-xl transition-all group-hover:scale-105">
-                            <svg class="w-16 h-16 text-white opacity-80" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"></path></svg>
-                        </div>
-                        <button class="absolute -bottom-2 -right-2 w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center border-4 border-white shadow-lg hover:scale-110 transition-transform">
+                        <?php if($logo): ?>
+                        <img src="<?= $logo ?>" class="w-28 h-28 rounded-3xl object-cover shadow-xl transition-all group-hover:scale-105">
+                        <?php else: ?>
+                        <div class="w-28 h-28 rounded-3xl bg-primary flex items-center justify-center shadow-xl transition-all group-hover:scale-105 text-white font-bold text-3xl"><?= $avatarLabel ?></div>
+                        <?php endif; ?>
+                        <label class="absolute -bottom-2 -right-2 w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center border-4 border-white shadow-lg hover:scale-110 transition-transform cursor-pointer">
+                            <input type="file" name="logo" class="hidden" onchange="this.form.submit()">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
-                        </button>
+                        </label>
                     </div>
                     <p class="text-[9px] text-on-surface-variant/40 font-medium uppercase tracking-widest leading-relaxed mb-6">PNG, JPG or SVG<br>Min 400×400px</p>
-                    <button class="w-full py-3 rounded-xl border border-outline-variant/30 text-[10px] font-bold text-primary uppercase tracking-widest hover:border-primary transition-all">Upload Logo</button>
-                </div>
+                    <button type="button" onclick="this.previousElementSibling.previousElementSibling.querySelector('input').click()" class="w-full py-3 rounded-xl border border-outline-variant/30 text-[10px] font-bold text-primary uppercase tracking-widest hover:border-primary transition-all">Upload Logo</button>
+                </form>
                 <div class="card p-8 border border-outline-variant/10">
                     <h3 class="text-xs font-bold text-primary uppercase tracking-widest mb-3">Profile Completion</h3>
-                    <div class="h-2 w-full bg-surface-low rounded-full overflow-hidden"><div class="h-full bg-accent rounded-full" style="width:75%"></div></div>
-                    <p class="text-[9px] font-bold text-accent uppercase tracking-widest text-right mt-2">75% Complete</p>
+                    <?php
+                    // Simple completion logic
+                    $comp = 20;
+                    if(!empty($employerProfile['company_description'])) $comp += 30;
+                    if(!empty($employerProfile['company_logo_path'])) $comp += 30;
+                    if(!empty($employerProfile['company_website'])) $comp += 20;
+                    ?>
+                    <div class="h-2 w-full bg-surface-low rounded-full overflow-hidden"><div class="h-full bg-accent rounded-full" style="width:<?= $comp ?>%"></div></div>
+                    <p class="text-[9px] font-bold text-accent uppercase tracking-widest text-right mt-2"><?= $comp ?>% Complete</p>
                 </div>
-                <button class="w-full btn-primary py-4">Save All Changes</button>
             </aside>
         </div>
         <?php endif; ?>
 
+        <script>
+        function setType(label, type) {
+            document.getElementById('job-type-input').value = label;
+            ['job', 'internship', 'contract'].forEach(id => {
+                const btn = document.getElementById('btn-' + id);
+                if (!btn) return;
+                if (id === type) {
+                    btn.classList.add('border-primary', 'bg-primary/5', 'text-primary');
+                    btn.classList.remove('border-outline-variant/30', 'text-on-surface-variant/60');
+                } else {
+                    btn.classList.remove('border-primary', 'bg-primary/5', 'text-primary');
+                    btn.classList.add('border-outline-variant/30', 'text-on-surface-variant/60');
+                }
+            });
+        }
+
+        function addSkill() {
+            const input = document.getElementById('skill-input');
+            const container = document.getElementById('skill-tags');
+            if (!input || !container) return;
+            const val = input.value.trim();
+            if (val) {
+                const tag = document.createElement('span');
+                tag.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-[10px] font-bold uppercase text-primary tracking-widest group cursor-pointer hover:border-red-200';
+                tag.innerHTML = `${val} <input type="hidden" name="skills[]" value="${val}"> <span class="text-on-surface-variant/30 group-hover:text-red-400 transition-colors">×</span>`;
+                tag.onclick = () => tag.remove();
+                container.appendChild(tag);
+                input.value = '';
+            }
+        }
+        document.getElementById('skill-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addSkill(); }});
+        </script>
         </div><!-- end inner padding -->
     </main>
 </div>
